@@ -80,6 +80,36 @@ test("viewer is light by default with a persisted dark toggle", () => {
   assert.match(html, /llm-memory-theme/); // localStorage persistence
 });
 
+test("viewer auto-refreshes on status change once it exists (not before)", async () => {
+  const { saveExplicit } = await import("../src/ops.js");
+  const { regenerateViewerIfExists, viewerPath } = await import("../src/html.js");
+  const { getMemory } = await import("../src/store.js");
+  const { contradictEntry, logAndReindex } = await import("../src/ops.js");
+
+  // before opting in: mutations must NOT create the viewer
+  const s = saveExplicit(
+    { type: "lesson", scope: "global", source: "inferred", summary: "Restart fixes the stale cache." },
+    project,
+  );
+  regenerateViewerIfExists(project); // no-op, file doesn't exist
+  assert.equal(fs.existsSync(viewerPath()), false);
+
+  // user generates it once (simulate `llm-memory html`)
+  fs.mkdirSync(path.dirname(viewerPath()), { recursive: true });
+  fs.writeFileSync(viewerPath(), buildViewerHtml([s.entry]));
+  assert.doesNotMatch(fs.readFileSync(viewerPath(), "utf8"), /badge dead/); // active, no dead badge
+
+  // now a status change through the normal mutation path must refresh the file
+  const entry = getMemory(project, s.entry.memory.id)!;
+  contradictEntry(entry, project);
+  contradictEntry(entry, project); // 2nd contradiction invalidates an inferred memory
+  logAndReindex("CONTRADICT", entry, project);
+
+  const html = fs.readFileSync(viewerPath(), "utf8");
+  assert.match(html, /badge dead/); // the invalidated status is now reflected — no stale snapshot
+  assert.match(html, /invalidated/);
+});
+
 test("buildViewerHtml produces tabs, cards, and stats", () => {
   const m = createMemory({
     type: "preference",

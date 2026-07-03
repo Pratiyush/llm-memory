@@ -1,5 +1,6 @@
 import { type AuditActor, audit } from "./audit.js";
 import { sanitizeContent } from "./guardrails.js";
+import { regenerateViewerIfExists } from "./html.js";
 import {
   clampImportance,
   createMemory,
@@ -133,7 +134,7 @@ export function supersedeEntry(
   return created;
 }
 
-/** Journal a mutation to the audit log and rebuild the derived indexes. */
+/** Journal a mutation to the audit log and rebuild the derived views (index + viewer). */
 export function logAndReindex(
   action: string,
   entry: StoreEntry,
@@ -150,7 +151,17 @@ export function logAndReindex(
     id: entry.memory.id,
     summary: summaryOf(entry.memory),
   });
+  refreshDerived(cwd);
+}
+
+/**
+ * Regenerate everything derived from the memory files: the injected index and
+ * (if the user has opted into it) the HTML viewer. Single helper so every
+ * mutation path keeps both in sync — the viewer's status badges never go stale.
+ */
+export function refreshDerived(cwd: string): void {
   rebuildAllIndexes(cwd);
+  regenerateViewerIfExists(cwd);
 }
 
 /** Record that secrets were redacted on the way in (kind=guardrail). */

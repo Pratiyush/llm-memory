@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { captureError } from "./audit.js";
+import { regenerateViewerIfExists } from "./html.js";
 import { globalStoreDir, projectStoreDir, readIndex } from "./store.js";
 
 interface HookInput {
@@ -55,6 +56,9 @@ export function compactIndex(text: string): string {
 /** Print the merged tier-1 index — SessionStart hook stdout is injected into context. */
 function sessionStart(input: HookInput): void {
   const cwd = input.cwd || process.cwd();
+  // a new session is a natural refresh point: keep the viewer current if the
+  // user has one (background extraction between sessions may have changed status)
+  regenerateViewerIfExists(cwd);
   const parts = [readIndex(globalStoreDir()), readIndex(projectStoreDir(cwd))]
     .filter((s): s is string => Boolean(s?.trim()))
     .map(compactIndex);

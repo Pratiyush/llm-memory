@@ -5,7 +5,7 @@ import { audit, readAudit } from "./audit.js";
 import { readDogfood } from "./dogfood.js";
 import { LIMITS } from "./guardrails.js";
 import { isActive, isDecayed, isExpired, isIndexEligible, MEMORY_TYPES, summaryOf, today } from "./memory.js";
-import { confirmEntry, logAndReindex } from "./ops.js";
+import { confirmEntry, logAndReindex, refreshDerived } from "./ops.js";
 import { findNearDuplicate } from "./recall.js";
 import {
   getMemory,
@@ -13,7 +13,6 @@ import {
   loadAll,
   loadConfig,
   projectStoreDir,
-  rebuildAllIndexes,
   type StoreEntry,
   saveEntry,
 } from "./store.js";
@@ -115,7 +114,7 @@ export async function runPruneCli(args: string[]): Promise<void> {
     });
     console.log(`archived [${entry.memory.id}] — ${reason}`);
   }
-  if (!values["dry-run"]) rebuildAllIndexes(cwd);
+  if (!values["dry-run"]) refreshDerived(cwd);
 }
 
 /**
@@ -170,7 +169,7 @@ export async function runConsolidateCli(args: string[]): Promise<void> {
   if (merges === 0) console.log("No near-duplicate pairs found.");
 
   await runPruneCli(dryRun ? ["--dry-run"] : []);
-  if (!dryRun) rebuildAllIndexes(cwd);
+  if (!dryRun) refreshDerived(cwd);
 }
 
 /**

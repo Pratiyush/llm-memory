@@ -16,7 +16,7 @@ import {
   type Scope,
   summaryOf,
 } from "./memory.js";
-import { auditRedactions, confirmEntry, contradictEntry, supersedeEntry } from "./ops.js";
+import { auditRedactions, confirmEntry, contradictEntry, refreshDerived, supersedeEntry } from "./ops.js";
 import { findNearDuplicate, KeywordIndex } from "./recall.js";
 import {
   activeCount,
@@ -24,7 +24,6 @@ import {
   globalStoreDir,
   loadAll,
   projectStoreDir,
-  rebuildAllIndexes,
   type StoreEntry,
   saveEntry,
 } from "./store.js";
@@ -313,7 +312,7 @@ export async function runExtraction(
     results.push({ ...decision, applied });
   }
   if (!opts.dryRun) {
-    rebuildAllIndexes(opts.cwd);
+    refreshDerived(opts.cwd);
     const warning = storeHealthWarning(activeCount(opts.cwd));
     if (warning) fileDogfood({ source: "extract", title: warning, sessionId });
   }

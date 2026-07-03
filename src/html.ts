@@ -251,6 +251,27 @@ document.addEventListener("click", (e) => {
 </body></html>`;
 }
 
+export function viewerPath(): string {
+  return path.join(globalStoreDir(), "site", "index.html");
+}
+
+/**
+ * Keep the generated viewer in sync with the store. The viewer is a static
+ * snapshot (no server behind a file:// page), so it can only reflect changes
+ * if it is rewritten — this is called from every mutation/extraction path.
+ * No-op until the user has opted in by running `llm-memory html` once, so we
+ * never create the file for people who don't want it.
+ */
+export function regenerateViewerIfExists(cwd: string): void {
+  const file = viewerPath();
+  if (!fs.existsSync(file)) return;
+  try {
+    fs.writeFileSync(file, buildViewerHtml(loadAll(cwd)));
+  } catch {
+    // best-effort: a stale viewer must never break a memory write
+  }
+}
+
 /** `llm-memory html [--open]` — write the viewer to <global store>/site/index.html. */
 export async function runHtmlCli(args: string[]): Promise<void> {
   const { values } = parseArgs({ args, options: { open: { type: "boolean", default: false } } });
