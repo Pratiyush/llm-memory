@@ -89,6 +89,37 @@ export function storeDirFor(scope: Scope, cwd: string): string | null {
   return scope === "global" ? globalStoreDir() : projectStoreDir(cwd);
 }
 
+/**
+ * Stable project key for a cwd: the git-root (or nearest package/project) folder
+ * name, kebab-cased (e.g. /Users/x/Github/Stock-Finder → "stock-finder"). Used
+ * to tag and group memories by project. Returns null when cwd is the home dir
+ * or has no meaningful project root (personal/global context).
+ */
+export function projectKey(cwd: string): string | null {
+  let dir = path.resolve(cwd);
+  const home = path.resolve(os.homedir());
+  if (dir === home) return null;
+  let root: string | null = null;
+  while (true) {
+    if (fs.existsSync(path.join(dir, ".git")) || fs.existsSync(path.join(dir, "package.json"))) {
+      root = dir;
+      break;
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir || parent === home) break;
+    dir = parent;
+  }
+  const base = path.basename(root ?? path.resolve(cwd));
+  if (!base || base === path.basename(home)) return null;
+  return (
+    base
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 40) || null
+  );
+}
+
 /** Read ~/.llm-memory/config.json merged over defaults; missing/corrupt → defaults. */
 export function loadConfig(): StoreConfig {
   const file = path.join(globalStoreDir(), "config.json");

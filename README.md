@@ -22,6 +22,16 @@ mid-session ──MCP tools──▶ recall / save / feedback / dogfood / sync /
 4. **Forget** — expired (`validUntil`) and unconfirmed-for-90-days inferred memories drop out of the index; `llm-memory prune` archives them; `llm-memory consolidate` additionally merges near-duplicate pairs. Nothing is silently deleted.
 5. **Improve itself** — the **dogfood loop**: when the extraction LLM, an agent (via `memory_dogfood`), or the error-capture layer notices the memory system misbehaving, it files an entry to `~/.llm-memory/dogfood.jsonl`. That file is this project's backlog: `llm-memory dogfood`.
 
+## Projects
+
+Every memory carries a **project key** (kebab, e.g. `stock-finder`) derived from the session's git root, or `null` for personal/universal memories. This is the real organizing dimension — decoupled from where a file is stored, so grouping works even when everything lives in the global store. The extractor decides per memory: repo-specific facts, conventions, commands, and bugs get the project key; universal habits (commit style, editor, how you like answers) stay unassigned. This is also what fixed the "everything is global" problem — "is this about the repo I'm in?" is answerable from one session, whereas "is this universal?" is not.
+
+Two layers:
+- **Auto-grouping** — `llm-memory project` lists your projects; `llm-memory project <key>` shows that project's standards (its preferences, procedures, facts, lessons); `memory_recall(..., project: "<key>")` filters recall; the HTML viewer has a **Projects** tab.
+- **Editable profiles** — `llm-memory project --profiles` generates `~/.memory/projects/<key>.md`, a readable standards doc rolled up from the project's memories, with a `## Notes` block that's preserved across regenerations for your own hand-written standards.
+
+Cross-project safety: a candidate never merges into a different project's memory (the old CONFIRM-into-global trap), enforced in code.
+
 ## Guardrails
 
 - **Secrets are never stored — by design.** Memory files are plaintext that gets injected into every future session's context; a `.secrets` store would be a credential honeypot readable via prompt injection. Instead, every write passes secret **detection & redaction** (AWS/GitHub/Anthropic/Slack/Google/npm keys, JWTs, PEM blocks, `password=`-style assignments, credentials in URLs → `[REDACTED:kind]`). A memory that is *mostly* secret is refused outright. Real credentials belong in the OS keychain or env vars.

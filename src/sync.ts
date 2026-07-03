@@ -232,8 +232,10 @@ export async function runSyncCli(args: string[]): Promise<void> {
     },
   });
   const limit = Math.max(1, Number(values.limit) || 10);
-  const minSize = values["min-size"] !== undefined ? Number(values["min-size"]) * 1024 : values.all ? 0 : undefined;
-  const minTurns = values["min-turns"] !== undefined ? Number(values["min-turns"]) : values.all ? 2 : undefined;
+  const minSize =
+    values["min-size"] !== undefined ? Number(values["min-size"]) * 1024 : values.all ? 0 : undefined;
+  const minTurns =
+    values["min-turns"] !== undefined ? Number(values["min-turns"]) : values.all ? 2 : undefined;
 
   if (!values["dry-run"] && !acquireLock()) {
     console.log("Another extraction/sync is running — try again in a few minutes.");

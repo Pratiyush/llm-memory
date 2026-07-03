@@ -11,6 +11,7 @@ import {
   summaryOf,
   today,
 } from "./memory.js";
+import { regenerateProfilesIfExists } from "./projects.js";
 import { findNearDuplicate } from "./recall.js";
 import { addMemory, loadAll, rebuildAllIndexes, type StoreEntry, saveEntry, storeDirFor } from "./store.js";
 
@@ -35,7 +36,10 @@ export function saveExplicit(
   auditRedactions(clean.redactions, actor, sessionId);
 
   const entries = loadAll(cwd);
-  const dup = findNearDuplicate({ summary: clean.summary, tags: input.tags, type: input.type }, entries);
+  const dup = findNearDuplicate(
+    { summary: clean.summary, tags: input.tags, type: input.type, project: input.project ?? null },
+    entries,
+  );
   if (dup) {
     const result = confirmEntry(dup, cwd, {
       sessionId,
@@ -162,6 +166,7 @@ export function logAndReindex(
 export function refreshDerived(cwd: string): void {
   rebuildAllIndexes(cwd);
   regenerateViewerIfExists(cwd);
+  regenerateProfilesIfExists(cwd);
 }
 
 /** Record that secrets were redacted on the way in (kind=guardrail). */

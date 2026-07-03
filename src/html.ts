@@ -111,6 +111,10 @@ section{display:none}section.on{display:block}
 .badge.inferred{color:var(--amber);border-color:var(--amber)}
 .badge.dead{color:var(--red);border-color:var(--red)}
 .badge.scope{color:var(--accent);border-color:var(--accent)}
+.badge.project{color:var(--accent);border-color:var(--accent);font-weight:600}
+.proj{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:1rem 1.2rem;margin-bottom:.9rem;box-shadow:var(--shadow)}
+.proj h3{font-size:1.05rem;margin-bottom:.3rem}
+.proj .counts{color:var(--dim);font-size:.8rem}
 .tag{color:var(--dim);font-size:.78rem;margin-right:.5rem}
 .body{color:var(--text)}
 .body p{margin:.4rem 0}
@@ -129,7 +133,7 @@ function memoryCard(entry: StoreEntry): string {
   const m = entry.memory;
   const dead = !isActive(m);
   const badges = [
-    `<span class="badge scope">${entry.scope}</span>`,
+    m.project ? `<span class="badge project">▪ ${m.project}</span>` : "",
     `<span class="badge ${m.source}">${m.source}</span>`,
     dead
       ? `<span class="badge dead">${m.supersededBy ? "superseded" : m.invalidatedAt ? "invalidated" : "expired"}</span>`
@@ -151,17 +155,30 @@ function memoryCard(entry: StoreEntry): string {
 </div>`;
 }
 
-/** Build the whole single-file viewer: one tab per memory type + overview + dogfood. */
+/** Group entries by project key (unassigned excluded), most-populated first. */
+function groupProjects(entries: StoreEntry[]): Array<{ key: string; items: StoreEntry[] }> {
+  const map = new Map<string, StoreEntry[]>();
+  for (const e of entries) {
+    if (!e.memory.project) continue;
+    (map.get(e.memory.project) ?? map.set(e.memory.project, []).get(e.memory.project)!).push(e);
+  }
+  return [...map.entries()]
+    .map(([key, items]) => ({ key, items }))
+    .sort((a, b) => b.items.length - a.items.length || a.key.localeCompare(b.key));
+}
+
+/** Build the whole single-file viewer: overview + projects + one tab per type + dogfood. */
 export function buildViewerHtml(entries: StoreEntry[], now = new Date()): string {
   const active = entries.filter((e) => isActive(e.memory, now));
   const dogfood = readDogfood(true);
 
   const tabs: Array<{ id: string; label: string; count: number; body: string }> = [];
 
+  const projects = groupProjects(entries);
   const stats = `<div class="stats">
 <div class="stat"><b>${entries.length}</b><span>memories</span></div>
 <div class="stat"><b>${active.length}</b><span>active</span></div>
-<div class="stat"><b>${entries.filter((e) => e.scope === "project").length}</b><span>project-scoped</span></div>
+<div class="stat"><b>${projects.length}</b><span>projects</span></div>
 <div class="stat"><b>${entries.filter((e) => e.memory.source === "explicit").length}</b><span>explicit</span></div>
 <div class="stat"><b>${dogfood.filter((d) => d.status === "open").length}</b><span>dogfood open</span></div>
 </div>
@@ -172,6 +189,27 @@ ${entries
   .map(memoryCard)
   .join("\n")}`;
   tabs.push({ id: "overview", label: "Overview", count: entries.length, body: stats });
+
+  // Projects tab: each project's standards, grouped by type
+  const projectsBody = projects.length
+    ? projects
+        .map(({ key, items }) => {
+          const byType = MEMORY_TYPES.map((t) => {
+            const g = items.filter((e) => e.memory.type === t);
+            return g.length ? `${t}&nbsp;${g.length}` : "";
+          })
+            .filter(Boolean)
+            .join(" · ");
+          const cards = items
+            .filter((e) => isActive(e.memory, now))
+            .sort((a, b) => b.memory.importance - a.memory.importance)
+            .map(memoryCard)
+            .join("\n");
+          return `<div class="proj"><h3>▪ ${key}</h3><div class="counts">${items.length} memories · ${byType}</div></div>\n${cards}`;
+        })
+        .join("\n")
+    : `<div class="empty">No project-tagged memories yet. Memories get a project key when extracted inside a repo.</div>`;
+  tabs.push({ id: "projects", label: "Projects", count: projects.length, body: projectsBody });
 
   const labels: Record<MemoryType, string> = {
     preference: "Preferences",

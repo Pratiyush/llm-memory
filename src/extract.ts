@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,6 +24,7 @@ import {
   addMemory,
   globalStoreDir,
   loadAll,
+  projectKey,
   projectStoreDir,
   type StoreEntry,
   saveEntry,
@@ -142,7 +144,13 @@ export function compressTranscript(jsonl: string): CompressedTranscript {
 
 const CandidateSchema = z.object({
   type: z.enum(MEMORY_TYPES).catch("fact"),
+  // legacy scope kept for back-compat; the project field is the real dimension now
   scope: z.enum(["global", "project"]).catch("global"),
+  project: z
+    .string()
+    .nullish()
+    .catch(null)
+    .transform((p) => (p && p !== "null" && p !== "none" ? p : null)),
   source: z.enum(MEMORY_SOURCES).catch("inferred"),
   summary: z.string().min(5).max(400),
   detail: z.string().catch(""),
@@ -215,8 +223,15 @@ export async function runExtraction(
     };
   }
 
-  // 1. extract candidates
-  const extractPrompt = loadPrompt("extract", { TRANSCRIPT: compressed.text, CWD: opts.cwd });
+  // 1. extract candidates — pass the project key (git-root name) and a per-call
+  // nonce that delimits the untrusted transcript against injection break-out
+  const project = projectKey(opts.cwd);
+  const nonce = randomUUID().slice(0, 8);
+  const extractPrompt = loadPrompt("extract", {
+    TRANSCRIPT: compressed.text,
+    PROJECT: project ?? "none",
+    NONCE: nonce,
+  });
   const rawCandidates = parseJsonArray(await llm(extractPrompt));
 
   // dogfood observations about the memory system itself go to the backlog, not the store
@@ -274,7 +289,7 @@ export async function runExtraction(
       MATCHES: matches
         .map(
           (e) =>
-            `- id=${e.memory.id} type=${e.memory.type} source=${e.memory.source} i${e.memory.importance} ×${e.memory.confirmations}: ${summaryOf(e.memory)}`,
+            `- id=${e.memory.id} type=${e.memory.type} source=${e.memory.source} project=${e.memory.project ?? "none"} i${e.memory.importance} ×${e.memory.confirmations}: ${summaryOf(e.memory)}`,
         )
         .join("\n"),
       CANDIDATES: JSON.stringify(candidates, null, 2),
@@ -347,6 +362,16 @@ function applyDecision(
   ) {
     action = "CONTRADICT";
   }
+  // never merge across projects — a candidate can only reconcile against a
+  // same-project (or both-unassigned) memory; otherwise it's an ADD
+  if (
+    target &&
+    (action === "CONFIRM" || action === "UPDATE" || action === "SUPERSEDE") &&
+    (target.memory.project ?? null) !== (candidate.project ?? null)
+  ) {
+    action = "ADD";
+    target = undefined;
+  }
   if (action !== "ADD" && action !== "NOOP" && !target) {
     action = action === "CONFIRM" || action === "UPDATE" || action === "SUPERSEDE" ? "ADD" : "NOOP";
   }
@@ -358,9 +383,9 @@ function applyDecision(
   const tags = normalizeTags(decision.tags ?? candidate.tags);
   const importance = clampImportance(decision.importance ?? candidate.importance);
 
-  // dedup safety net: an ADD that near-duplicates an existing memory is really a CONFIRM
+  // dedup safety net: an ADD that near-duplicates a same-project memory is really a CONFIRM
   if (action === "ADD") {
-    const dup = findNearDuplicate({ summary, tags }, loadAll(cwd));
+    const dup = findNearDuplicate({ summary, tags, project: candidate.project }, loadAll(cwd));
     if (dup) {
       action = "CONFIRM";
       target = dup;
@@ -390,6 +415,7 @@ function applyDecision(
         sourceSession: sessionId,
         related: relatedIds.slice(0, 3),
         validUntil: candidate.validUntil ?? null,
+        project: candidate.project ?? null,
       });
       const entry = addMemory(storeDir, scope, memory, cwd);
       log("ADD", entry.memory.id, summary, scope);
@@ -483,7 +509,10 @@ export async function runExtractCli(args: string[]): Promise<void> {
     console.log(`${result.candidates.length} candidate(s):`);
     for (const d of result.decisions) {
       const c = result.candidates[d.index];
-      console.log(`  ${d.action}${d.targetId ? ` → ${d.targetId}` : ""} :: ${c?.summary} [${d.applied}]`);
+      const meta = c ? `${c.type}/${c.project ?? "global"}/i${clampImportance(c.importance)}` : "?";
+      console.log(
+        `  ${d.action}${d.targetId ? ` → ${d.targetId}` : ""} [${meta}] :: ${c?.summary} (${d.applied})`,
+      );
     }
   } catch (err) {
     captureError("extract", `extraction of ${path.basename(transcript)}`, err);

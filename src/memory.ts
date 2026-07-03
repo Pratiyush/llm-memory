@@ -60,6 +60,17 @@ export const FrontmatterSchema = z.object({
   validUntil: dateString.nullable().catch(null),
   tags: z.array(z.coerce.string()).catch([]),
   related: z.array(z.coerce.string()).catch([]),
+  /**
+   * Project key (kebab, e.g. "stock-finder") this memory belongs to, or null
+   * for personal/universal memories. The organizing dimension for grouping —
+   * decoupled from `scope` (storage location), so a globally-stored memory can
+   * still belong to a project.
+   */
+  project: z
+    .string()
+    .nullable()
+    .catch(null)
+    .transform((p) => (p ? p : null)),
   sourceSessions: z
     .array(z.coerce.string())
     .catch([])
@@ -180,6 +191,8 @@ export interface NewMemoryInput {
   related?: string[];
   /** Optional expiry (YYYY-MM-DD) for time-bound facts. */
   validUntil?: string | null;
+  /** Project key this memory belongs to (null = personal/universal). */
+  project?: string | null;
 }
 
 /**
@@ -209,6 +222,7 @@ export function createMemory(input: NewMemoryInput): Memory {
     supersededBy: null,
     invalidatedAt: null,
     validUntil: input.validUntil ?? null,
+    project: input.project ? slugify(input.project, 40) : null,
     tags: normalizeTags(input.tags ?? []),
     related,
     sourceSessions: input.sourceSession ? [input.sourceSession] : [],

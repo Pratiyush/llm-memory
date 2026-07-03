@@ -11,6 +11,7 @@ import {
   getMemory,
   globalStoreDir,
   loadAll,
+  projectKey,
   projectStoreDir,
   readIndex,
   rebuildAllIndexes,
@@ -51,8 +52,9 @@ export function formatHits(hits: Hit[]): string {
   hits.slice(0, FULL_BODY_HITS).forEach(({ entry }, i) => {
     const m = entry.memory;
     const status = isActive(m) ? "" : m.supersededBy ? ` superseded-by:${m.supersededBy}` : " invalidated";
+    const proj = m.project ? `${m.project} ` : "";
     parts.push(
-      `${i + 1}. [${m.id}] (${entry.scope} ${m.type}, ${m.source}, i${m.importance} ×${m.confirmations}, last ${m.lastConfirmed}${status})\n${m.body.trim()}`,
+      `${i + 1}. [${m.id}] (${proj}${m.type}, ${m.source}, i${m.importance} ×${m.confirmations}, last ${m.lastConfirmed}${status})\n${m.body.trim()}`,
     );
   });
   const rest = hits.slice(FULL_BODY_HITS);
@@ -96,15 +98,32 @@ export function buildServer(cwd = process.cwd()): McpServer {
           .string()
           .optional()
           .describe("Temporal filter YYYY-MM-DD: only memories from before this date"),
+        project: z
+          .string()
+          .optional()
+          .describe(
+            "Restrict to one project key (e.g. 'stock-finder'), or 'none' for personal/universal memories",
+          ),
       },
     },
-    guarded("memory_recall", async ({ query, scope, type, limit, includeInactive, since, before }) => {
-      const index = new KeywordIndex(loadAll(cwd));
-      // widen the default depth for aggregation questions; an explicit limit wins
-      const depth = limit === 5 ? adaptiveLimit(query, limit) : limit;
-      const hits = index.search(query, { scope, type, limit: depth, includeInactive, since, before });
-      return text(formatHits(hits));
-    }),
+    guarded(
+      "memory_recall",
+      async ({ query, scope, type, limit, includeInactive, since, before, project }) => {
+        const index = new KeywordIndex(loadAll(cwd));
+        // widen the default depth for aggregation questions; an explicit limit wins
+        const depth = limit === 5 ? adaptiveLimit(query, limit) : limit;
+        const hits = index.search(query, {
+          scope,
+          type,
+          limit: depth,
+          includeInactive,
+          since,
+          before,
+          project,
+        });
+        return text(formatHits(hits));
+      },
+    ),
   );
 
   server.registerTool(
@@ -132,10 +151,18 @@ export function buildServer(cwd = process.cwd()): McpServer {
           .string()
           .optional()
           .describe("Optional expiry YYYY-MM-DD for time-bound facts (versions, deadlines, workarounds)"),
+        project: z
+          .string()
+          .optional()
+          .describe(
+            "Project key this belongs to. Omit to auto-derive from the current repo; pass '' for a personal/universal memory.",
+          ),
       },
     },
-    guarded("memory_save", async ({ content, type, scope, tags, importance, validUntil }) => {
+    guarded("memory_save", async ({ content, type, scope, tags, importance, validUntil, project }) => {
       const [summary, ...rest] = content.trim().split("\n");
+      // auto-tag with the current repo's project key unless explicitly overridden
+      const resolvedProject = project === undefined ? projectKey(cwd) : project.trim() || null;
       const result = saveExplicit(
         {
           type,
@@ -145,6 +172,7 @@ export function buildServer(cwd = process.cwd()): McpServer {
           tags,
           importance,
           validUntil: validUntil ?? null,
+          project: resolvedProject,
           source: "explicit",
         },
         cwd,

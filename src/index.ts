@@ -15,6 +15,7 @@ Usage:
   llm-memory prune [--dry-run]         Archive superseded/expired/decayed memories
   llm-memory consolidate [--dry-run]   Merge near-duplicates, then prune
   llm-memory stats                     Store health at a glance
+  llm-memory project [<key>|--profiles]  List projects / show a project's standards
   llm-memory dogfood [add <t>|done <n>|--all]   Self-improvement backlog
   llm-memory sync [--limit n] [--dry-run]       Backfill memories from past sessions
   llm-memory html [--open]             Generate the HTML memory viewer
@@ -141,6 +142,13 @@ async function main(): Promise<void> {
     case "stats": {
       const { runStatsCli } = await import("./review.js");
       await runStatsCli(rest);
+      return;
+    }
+
+    case "project":
+    case "projects": {
+      const { runProjectCli } = await import("./projects.js");
+      await runProjectCli(rest);
       return;
     }
 

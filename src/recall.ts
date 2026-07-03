@@ -10,6 +10,8 @@ export interface SearchOpts {
   since?: string;
   /** Only memories created or confirmed before this date (YYYY-MM-DD). */
   before?: string;
+  /** Restrict to one project key (or "none" for personal/unassigned memories). */
+  project?: string;
 }
 
 export interface Hit {
@@ -40,6 +42,11 @@ export function adaptiveLimit(query: string, base: number): number {
 }
 
 const STOPWORDS = new Set([
+  // the single user's name is in nearly every memory — useless as a search term,
+  // and it dilutes the dedup similarity score (critique finding)
+  "pratiyush",
+  "kumar",
+  "singh",
   "a",
   "an",
   "and",
@@ -117,7 +124,7 @@ interface Doc {
  * must be cheap, deterministic, and testable.
  */
 export function findNearDuplicate(
-  input: { summary: string; tags?: string[]; type?: MemoryType },
+  input: { summary: string; tags?: string[]; type?: MemoryType; project?: string | null },
   entries: StoreEntry[],
   thresholds = { jaccard: 0.5, containment: 0.8 },
 ): StoreEntry | undefined {
@@ -129,6 +136,9 @@ export function findNearDuplicate(
     const m = entry.memory;
     if (!isActive(m)) continue;
     if (input.type && m.type !== input.type) continue;
+    // don't merge across projects (the CONFIRM-into-global trap): a candidate
+    // only dedups against memories of the same project, or unassigned ones
+    if (input.project !== undefined && (m.project ?? null) !== (input.project ?? null)) continue;
     const b = new Set(tokenize(`${summaryOf(m)} ${m.tags.join(" ")} ${m.id}`));
     if (b.size === 0) continue;
 
@@ -152,7 +162,11 @@ export class KeywordIndex implements SearchIndex {
   ) {
     this.docs = entries.map((entry) => ({
       entry,
-      tagTokens: new Set(entry.memory.tags.flatMap(tokenize)),
+      // the project key counts as a strong tag so "stock-finder" finds its memories
+      tagTokens: new Set([
+        ...entry.memory.tags.flatMap(tokenize),
+        ...(entry.memory.project ? tokenize(entry.memory.project) : []),
+      ]),
       idTokens: new Set(tokenize(entry.memory.id)),
       summaryTokens: new Set(tokenize(summaryOf(entry.memory))),
       bodyTokens: new Set(tokenize(entry.memory.body)),
@@ -177,6 +191,8 @@ export class KeywordIndex implements SearchIndex {
       if (!opts.includeInactive && !isActive(m, this.now)) continue;
       if (opts.type && m.type !== opts.type) continue;
       if (opts.scope && opts.scope !== "both" && doc.entry.scope !== opts.scope) continue;
+      if (opts.project && (opts.project === "none" ? m.project !== null : m.project !== opts.project))
+        continue;
       if (!inWindow(m, opts.since, opts.before)) continue;
 
       if (temporalOnly) {
