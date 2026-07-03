@@ -25,8 +25,8 @@ async function readStdinJson(): Promise<HookInput> {
 export async function runHook(kind: string | undefined): Promise<void> {
   // Recursion guard: our own `claude -p` extraction calls fire hooks too.
   if (process.env.LLM_MEMORY_NO_HOOK === "1") return;
-  if (kind !== "session-start" && kind !== "session-end") {
-    throw new Error("usage: llm-memory hook <session-start|session-end>");
+  if (kind !== "session-start" && kind !== "session-end" && kind !== "pre-compact") {
+    throw new Error("usage: llm-memory hook <session-start|session-end|pre-compact>");
   }
 
   // Hooks run inside Claude Code's startup/shutdown path: they must never
@@ -34,7 +34,7 @@ export async function runHook(kind: string | undefined): Promise<void> {
   try {
     const input = await readStdinJson();
     if (kind === "session-start") sessionStart(input);
-    else sessionEnd(input);
+    else spawnExtraction(input, kind);
   } catch (err) {
     captureError("hook", kind, err);
   }
@@ -65,10 +65,13 @@ function sessionStart(input: HookInput): void {
 }
 
 /**
- * Kick off extraction as a detached child so exiting Claude Code never waits
- * on an LLM call. Output goes to ~/.llm-memory/extract.log.
+ * Kick off extraction as a detached child so Claude Code never waits on an
+ * LLM call. Runs on SessionEnd, and on PreCompact as a checkpoint — a long
+ * session's learnings land before compaction; the eventual session-end pass
+ * re-extracts and the reconciler CONFIRMs instead of duplicating.
+ * Output goes to <store>/extract.log.
  */
-function sessionEnd(input: HookInput): void {
+function spawnExtraction(input: HookInput, kind: string): void {
   const transcript = input.transcript_path;
   if (!transcript || !fs.existsSync(transcript)) return;
   // Cheap prefilter: don't even spawn for tiny sessions (< ~4KB is never 4 user turns).
@@ -83,7 +86,7 @@ function sessionEnd(input: HookInput): void {
   const logFd = fs.openSync(path.join(storeDir, "extract.log"), "a");
   fs.writeSync(
     logFd,
-    `\n[${new Date().toISOString()}] session ${input.session_id ?? "?"} (${input.reason ?? "end"}) cwd=${input.cwd ?? "?"}\n`,
+    `\n[${new Date().toISOString()}] ${kind} session ${input.session_id ?? "?"} (${input.reason ?? "-"}) cwd=${input.cwd ?? "?"}\n`,
   );
 
   const cliPath = fileURLToPath(new URL("./index.js", import.meta.url));

@@ -129,13 +129,15 @@ test("integration: hooks respect the recursion guard", () => {
   assert.equal(res.stdout, "");
 });
 
-test("integration: session-end hook skips tiny transcripts without spawning", () => {
+test("integration: session-end and pre-compact hooks skip tiny transcripts without spawning", () => {
   const transcript = path.join(project, "tiny.jsonl");
   fs.writeFileSync(transcript, '{"type":"user","message":{"role":"user","content":"hi"}}\n');
-  const res = cli(["hook", "session-end"], {
-    input: JSON.stringify({ session_id: "s", transcript_path: transcript, cwd: project }),
-  });
-  assert.equal(res.code, 0);
+  for (const kind of ["session-end", "pre-compact"]) {
+    const res = cli(["hook", kind], {
+      input: JSON.stringify({ session_id: "s", transcript_path: transcript, cwd: project }),
+    });
+    assert.equal(res.code, 0, `${kind} exited nonzero`);
+  }
   assert.equal(fs.existsSync(path.join(home, "extract.log")), false); // never got to spawn
 });
 

@@ -24,7 +24,7 @@ import { parseArgs } from "node:util";
 import { runExtraction } from "../../src/extract.js";
 import { runLLM } from "../../src/llm.js";
 import { createMemory } from "../../src/memory.js";
-import { KeywordIndex } from "../../src/recall.js";
+import { adaptiveLimit, KeywordIndex } from "../../src/recall.js";
 import { addMemory, globalStoreDir, loadAll } from "../../src/store.js";
 
 interface LmeTurn {
@@ -136,7 +136,7 @@ async function main(): Promise<void> {
     else await ingestVerbatim(q, cwd);
 
     const index = new KeywordIndex(loadAll(cwd));
-    const hits = index.search(q.question, { limit: K });
+    const hits = index.search(q.question, { limit: adaptiveLimit(q.question, K) });
 
     const evidence = new Set(q.answer_session_ids.map(shortId));
     const hitEvidence = hits.some((h) => h.entry.memory.sourceSessions.some((s) => evidence.has(s)));

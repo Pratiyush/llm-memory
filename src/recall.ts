@@ -26,6 +26,19 @@ export interface SearchIndex {
   search(query: string, opts?: SearchOpts): Hit[];
 }
 
+/**
+ * Aggregation-shaped questions ("how many…", "every time…", "when did…")
+ * need evidence from MANY memories, not the best-scoring few — top-5 was the
+ * measured failure mode on LongMemEval multi-session questions (dogfood #4).
+ */
+const AGGREGATIVE =
+  /\b(how (many|much|often|long)|count|all (the|of)|every|each time|list (the|all)|first time|last time|when did|how frequently|in total)\b/i;
+
+/** Widen the default retrieval depth when the query implies aggregation. */
+export function adaptiveLimit(query: string, base: number): number {
+  return AGGREGATIVE.test(query) ? Math.max(base, 12) : base;
+}
+
 const STOPWORDS = new Set([
   "a",
   "an",

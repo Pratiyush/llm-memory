@@ -173,6 +173,51 @@ export async function runConsolidateCli(args: string[]): Promise<void> {
   if (!dryRun) rebuildAllIndexes(cwd);
 }
 
+/**
+ * `llm-memory history <id>` — time-travel introspection: walk the supersede
+ * chain through a memory (oldest ancestor → newest descendant), showing how
+ * a belief evolved. Works from any id in the chain (dogfood #2).
+ */
+export async function runHistoryCli(args: string[]): Promise<void> {
+  const [id] = args;
+  if (!id) throw new Error("usage: llm-memory history <id>");
+  const cwd = process.cwd();
+  const entries = loadAll(cwd);
+  const byId = new Map(entries.map((e) => [e.memory.id, e]));
+  const parentOf = new Map<string, string>(); // child id → its predecessor
+  for (const e of entries) {
+    if (e.memory.supersededBy) parentOf.set(e.memory.supersededBy, e.memory.id);
+  }
+  if (!byId.has(id)) throw new Error(`no memory with id [${id}] (archived files aren't searched)`);
+
+  // walk back to the oldest ancestor, then forward to the newest descendant
+  let cursor = id;
+  const guard = new Set<string>();
+  while (parentOf.has(cursor) && !guard.has(cursor)) {
+    guard.add(cursor);
+    cursor = parentOf.get(cursor)!;
+  }
+  const chain: string[] = [];
+  while (cursor && byId.has(cursor) && !chain.includes(cursor)) {
+    chain.push(cursor);
+    cursor = byId.get(cursor)!.memory.supersededBy ?? "";
+  }
+
+  console.log(`Supersede chain (${chain.length} version${chain.length === 1 ? "" : "s"}, oldest first):\n`);
+  for (const [i, cid] of chain.entries()) {
+    const e = byId.get(cid)!;
+    const m = e.memory;
+    const status = isActive(m) ? "ACTIVE" : m.supersededBy ? "superseded" : "invalidated";
+    const marker = cid === id ? "▶" : " ";
+    console.log(
+      `${marker} ${i + 1}. [${m.id}] (${status}, ${m.created} → ${m.lastConfirmed}, ×${m.confirmations})`,
+    );
+    console.log(`     ${summaryOf(m)}`);
+    if (m.related.length) console.log(`     related: ${m.related.join(", ")}`);
+  }
+  if (chain.length === 1) console.log("\n(no supersessions — this memory has never been replaced)");
+}
+
 /** `llm-memory stats` — store health at a glance; feeds the dogfood loop. */
 export async function runStatsCli(_args: string[]): Promise<void> {
   const cwd = process.cwd();

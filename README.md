@@ -8,6 +8,7 @@ Markdown files in `~/.memory` are the database (Obsidian-compatible; macOS/Linux
 
 ```
 session ends ──SessionEnd hook──▶ extract (2 LLM calls) ──▶ memories/*.md + index.md
+context compacts ──PreCompact hook──▶ same extraction (checkpoint; dedup makes it safe)
 session starts ──SessionStart hook──▶ <memory-index> injected into context
 mid-session ──MCP tools──▶ recall / save / feedback / dogfood / sync / index
 "sync my memory" ──memory_sync──▶ backfills all past sessions (watermarked)
@@ -97,6 +98,7 @@ llm-memory extract <t.jsonl> [--dry-run]      # run extraction on a transcript
 llm-memory sync [--limit n] [--dry-run]       # backfill from past sessions (watermarked)
 llm-memory html [--open]            # generate the tabbed HTML viewer
 llm-memory review [drop|promote <id>]         # audit decisions, resolve flags
+llm-memory history <id>             # walk a memory's supersede chain (time travel)
 llm-memory prune [--dry-run]        # archive superseded/expired/decayed
 llm-memory consolidate [--dry-run]  # merge near-duplicates, then prune
 llm-memory stats                    # store health at a glance

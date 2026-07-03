@@ -97,6 +97,56 @@ test("buildViewerHtml produces tabs, cards, and stats", () => {
   assert.match(html, /<b>1<\/b><span>memories<\/span>/);
 });
 
+// ---------------- dogfood fixes ----------------
+
+test("adaptiveLimit widens retrieval for aggregation questions only", async () => {
+  const { adaptiveLimit } = await import("../src/recall.js");
+  assert.equal(adaptiveLimit("How many times did I hit this bug?", 5), 12);
+  assert.equal(adaptiveLimit("when did I switch to pnpm", 5), 12);
+  assert.equal(adaptiveLimit("list all the projects I work on", 5), 12);
+  assert.equal(adaptiveLimit("what package manager do I prefer", 5), 5); // point question — unchanged
+  assert.equal(adaptiveLimit("How many deploys failed?", 20), 20); // never narrows
+});
+
+test("history walks a supersede chain from any link", async () => {
+  const { saveExplicit, supersedeEntry } = await import("../src/ops.js");
+  const { runHistoryCli } = await import("../src/review.js");
+  const v1 = saveExplicit(
+    { type: "preference", scope: "global", summary: "Pratiyush deploys on Vercel.", tags: ["deploy"] },
+    project,
+  );
+  const v2 = supersedeEntry(v1.entry, { summary: "Pratiyush migrated deploys to fly.io." }, project);
+  const v3 = supersedeEntry(
+    {
+      memory: v2.memory,
+      scope: "global",
+      filePath: `${globalStoreDir()}/memories/preference/${v2.memory.id}.md`,
+    },
+    { summary: "Pratiyush now self-hosts deploys on a VPS." },
+    project,
+  );
+
+  const lines: string[] = [];
+  const orig = console.log;
+  console.log = (s?: unknown) => lines.push(String(s ?? ""));
+  try {
+    await runHistoryCli([v2.memory.id]); // start from the MIDDLE of the chain
+  } finally {
+    console.log = orig;
+  }
+  const out = lines.join("\n");
+  const first = out.indexOf("deploys on Vercel");
+  const second = out.indexOf("migrated deploys to fly.io");
+  const third = out.indexOf("self-hosts deploys");
+  assert.ok(first > -1 && second > first && third > second, `chain order wrong:\n${out}`);
+  assert.match(out, /3 versions/);
+  assert.match(out, /ACTIVE/);
+  assert.ok(v3.memory.id.length > 0);
+
+  await assert.rejects(runHistoryCli(["nope"]), /no memory/);
+  await assert.rejects(runHistoryCli([]), /usage/);
+});
+
 // ---------------- sync ----------------
 
 function fakeTranscript(dir: string, name: string, ageMinutes: number): string {

@@ -16,7 +16,7 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { runLLM } from "../../src/llm.js";
 import { createMemory } from "../../src/memory.js";
-import { KeywordIndex } from "../../src/recall.js";
+import { adaptiveLimit, KeywordIndex } from "../../src/recall.js";
 import { addMemory, globalStoreDir, loadAll } from "../../src/store.js";
 
 interface LocomoTurn {
@@ -86,7 +86,7 @@ async function main(): Promise<void> {
         break outer;
       }
       asked += 1;
-      const hits = index.search(qa.question, { limit: K });
+      const hits = index.search(qa.question, { limit: adaptiveLimit(qa.question, K) });
       const context = hits
         .map((h, i) => `${i + 1}. ${h.entry.memory.body.replace(/\n+/g, " ").slice(0, 600)}`)
         .join("\n");

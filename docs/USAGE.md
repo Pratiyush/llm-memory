@@ -43,7 +43,8 @@ llm-memory stats               # store health, promotion pipeline, 30-day activi
 llm-memory review              # recent mutations + contradicted memories + errors
 llm-memory review drop <id>    # that memory is wrong — invalidate it
 llm-memory review promote <id> # confirm it (promotes lessons toward the index)
-llm-memory html --open         # browse everything in the HTML viewer
+llm-memory history <id>        # how a belief evolved (supersede chain, oldest first)
+llm-memory html --open         # browse everything in the HTML viewer (light/dark)
 ```
 
 Or open `~/.memory` as an **Obsidian vault** — index and memories are wikilinked.

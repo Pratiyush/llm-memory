@@ -11,6 +11,7 @@ Usage:
   llm-memory extract <transcript.jsonl> [--cwd dir] [--session id] [--dry-run]
   llm-memory hook <session-end|session-start>   (reads hook JSON on stdin)
   llm-memory review [drop|promote <id>]         Review recent decisions + flags
+  llm-memory history <id>              Walk a memory's supersede chain
   llm-memory prune [--dry-run]         Archive superseded/expired/decayed memories
   llm-memory consolidate [--dry-run]   Merge near-duplicates, then prune
   llm-memory stats                     Store health at a glance
@@ -116,6 +117,12 @@ async function main(): Promise<void> {
     case "review": {
       const { runReviewCli } = await import("./review.js");
       await runReviewCli(rest);
+      return;
+    }
+
+    case "history": {
+      const { runHistoryCli } = await import("./review.js");
+      await runHistoryCli(rest);
       return;
     }
 

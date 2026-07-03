@@ -77,6 +77,8 @@ export async function runInstall(): Promise<void> {
   const wanted: Array<[string, HookCommand]> = [
     ["SessionEnd", { type: "command", command: `node ${distIndex} hook session-end`, timeout: 30 }],
     ["SessionStart", { type: "command", command: `node ${distIndex} hook session-start` }],
+    // checkpoint before compaction: long sessions bank their learnings early
+    ["PreCompact", { type: "command", command: `node ${distIndex} hook pre-compact`, timeout: 30 }],
   ];
 
   let changed = false;

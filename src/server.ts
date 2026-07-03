@@ -6,7 +6,7 @@ import { fileDogfood } from "./dogfood.js";
 import { GuardrailError } from "./guardrails.js";
 import { isActive, MEMORY_TYPES, type Scope, summaryOf } from "./memory.js";
 import { confirmEntry, contradictEntry, logAndReindex, saveExplicit, supersedeEntry } from "./ops.js";
-import { type Hit, KeywordIndex } from "./recall.js";
+import { adaptiveLimit, type Hit, KeywordIndex } from "./recall.js";
 import {
   getMemory,
   globalStoreDir,
@@ -100,7 +100,9 @@ export function buildServer(cwd = process.cwd()): McpServer {
     },
     guarded("memory_recall", async ({ query, scope, type, limit, includeInactive, since, before }) => {
       const index = new KeywordIndex(loadAll(cwd));
-      const hits = index.search(query, { scope, type, limit, includeInactive, since, before });
+      // widen the default depth for aggregation questions; an explicit limit wins
+      const depth = limit === 5 ? adaptiveLimit(query, limit) : limit;
+      const hits = index.search(query, { scope, type, limit: depth, includeInactive, since, before });
       return text(formatHits(hits));
     }),
   );
