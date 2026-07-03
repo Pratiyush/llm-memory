@@ -4,6 +4,7 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { readDogfood } from "./dogfood.js";
 import { isActive, MEMORY_TYPES, type MemoryType, summaryOf } from "./memory.js";
+import { listSessionRecords } from "./sessions.js";
 import { globalStoreDir, loadAll, type StoreEntry } from "./store.js";
 
 /**
@@ -210,6 +211,25 @@ ${entries
         .join("\n")
     : `<div class="empty">No project-tagged memories yet. Memories get a project key when extracted inside a repo.</div>`;
   tabs.push({ id: "projects", label: "Projects", count: projects.length, body: projectsBody });
+
+  // Sessions tab: episodic notes with resume commands
+  const sessions = listSessionRecords();
+  const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const sessionsBody = sessions.length
+    ? sessions
+        .map((r) => {
+          const flag = r.status === "in-progress" ? "● open" : r.status === "done" ? "○ done" : "○ archived";
+          const detail = [r.summary, r.nextSteps && `Next: ${r.nextSteps}`].filter(Boolean).join("\n\n");
+          return `<div class="card">
+<h3>${esc(r.title)}</h3>
+<div class="meta"><span class="badge ${r.status === "in-progress" ? "explicit" : "scope"}">${flag}</span>${r.project ? `<span class="badge project">▪ ${esc(r.project)}</span>` : ""}<span>${r.updated}</span></div>
+<div class="body"><pre style="white-space:pre-wrap">${esc((detail || "_no summary_").slice(0, 600))}</pre>
+<code>${esc(r.resume)}</code></div>
+</div>`;
+        })
+        .join("\n")
+    : `<div class="empty">No session notes yet. Say "save session" in a conversation, or run <code>llm-memory session migrate</code>.</div>`;
+  tabs.push({ id: "sessions", label: "Sessions", count: sessions.length, body: sessionsBody });
 
   const labels: Record<MemoryType, string> = {
     preference: "Preferences",

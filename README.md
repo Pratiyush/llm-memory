@@ -32,6 +32,17 @@ Two layers:
 
 Cross-project safety: a candidate never merges into a different project's memory (the old CONFIRM-into-global trap), enforced in code.
 
+## Sessions (episodic layer)
+
+Memory has two halves, and llm-memory now owns both. The **semantic** half is the durable, deduplicated, project-organized memory store above. The **episodic** half is per-conversation notes — a summary, learnings, current state, next steps, and a `claude --resume` id — so work can be picked up later. (This replaces a standalone `session` skill, consolidated in.)
+
+- `llm-memory session save` / `memory_session_save` — capture or update this conversation's note (one note ⇄ one session_id).
+- `llm-memory session resume [query]` / `memory_session_resume` — get the `claude --resume` command + context for past work.
+- `llm-memory session list` / `board` — recent/open sessions, or a laptop-wide per-project resume board.
+- `llm-memory session migrate` — import existing Obsidian session notes.
+
+Records live in `~/.memory/sessions/*.md` (browsable as an Obsidian vault) and appear in the HTML viewer's **Sessions** tab. Durable preferences/lessons still flow to the semantic store via `memory_save` — episodic notes don't duplicate them.
+
 ## Guardrails
 
 - **Secrets are never stored — by design.** Memory files are plaintext that gets injected into every future session's context; a `.secrets` store would be a credential honeypot readable via prompt injection. Instead, every write passes secret **detection & redaction** (AWS/GitHub/Anthropic/Slack/Google/npm keys, JWTs, PEM blocks, `password=`-style assignments, credentials in URLs → `[REDACTED:kind]`). A memory that is *mostly* secret is refused outright. Real credentials belong in the OS keychain or env vars.

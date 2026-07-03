@@ -256,6 +256,106 @@ export function buildServer(cwd = process.cwd()): McpServer {
   );
 
   server.registerTool(
+    "memory_session_save",
+    {
+      title: "Save/update this session's note",
+      description:
+        "Capture or update the episodic note for the CURRENT Claude Code conversation (summary, learnings, " +
+        "current state, next steps) with its `claude --resume` id — so the work can be picked up later. " +
+        "Call when the user says 'save session', 'checkpoint', 'note where we are', or when wrapping up a " +
+        "chunk of work. You generate the summary/learnings/next-steps from the conversation. This replaces " +
+        "the old session skill; durable preferences/lessons still go to memory_save.",
+      inputSchema: {
+        title: z.string().max(90).describe("Short subject of this session (e.g. 'auth token refresh')"),
+        summary: z.string().describe("What this session is about / did — a few sentences"),
+        learnings: z
+          .string()
+          .optional()
+          .describe("Durable lessons worth keeping (also consider memory_save for these)"),
+        state: z.string().optional().describe("Current state: what's done, what's in flight"),
+        nextSteps: z.string().optional().describe("What to do next when resuming"),
+        status: z.enum(["in-progress", "done"]).default("in-progress"),
+        sessionId: z.string().optional().describe("Override the session id; omit to auto-detect from cwd"),
+      },
+    },
+    guarded(
+      "memory_session_save",
+      async ({ title, summary, learnings, state, nextSteps, status, sessionId }) => {
+        const { saveSession, detectSessionId } = await import("./sessions.js");
+        const id = sessionId ?? detectSessionId(cwd);
+        if (!id) return text("Could not detect this conversation's session id. Pass sessionId explicitly.");
+        const { file, created } = saveSession({
+          sessionId: id,
+          cwd,
+          title,
+          summary,
+          learnings,
+          state,
+          nextSteps,
+          status,
+        });
+        return text(`${created ? "Saved" : "Updated"} session note (${id.slice(0, 8)}): ${file}`);
+      },
+    ),
+  );
+
+  server.registerTool(
+    "memory_session_resume",
+    {
+      title: "Resume a past session",
+      description:
+        "Find a past session's note and return its `claude --resume` command plus its summary/state/next-steps, " +
+        "so you can continue where it left off. Call when the user says 'resume', 'where did we leave off', " +
+        "'pick up where we left off', or names past work. Pass a query (project, topic, or id) to target one.",
+      inputSchema: {
+        query: z
+          .string()
+          .optional()
+          .describe("Project, topic, or session-id prefix; omit for the most recent open session"),
+      },
+    },
+    guarded("memory_session_resume", async ({ query }) => {
+      const { resolveResume } = await import("./sessions.js");
+      const r = resolveResume(query);
+      if (!r) return text("No session records yet.");
+      return text(
+        `${r.title} (${r.status}${r.project ? ` · ${r.project}` : ""})\n\nResume: ${r.resume}\nFrom: ${r.cwd}\n\n` +
+          [
+            r.summary && `Summary\n${r.summary}`,
+            r.state && `State\n${r.state}`,
+            r.nextSteps && `Next\n${r.nextSteps}`,
+          ]
+            .filter(Boolean)
+            .join("\n\n"),
+      );
+    }),
+  );
+
+  server.registerTool(
+    "memory_session_list",
+    {
+      title: "List recent sessions",
+      description:
+        "List recent/open session notes (the resume board). Call when the user says 'list sessions' or wants to " +
+        "see what's in flight.",
+      inputSchema: { limit: z.number().int().min(1).max(50).default(15) },
+    },
+    guarded("memory_session_list", async ({ limit }) => {
+      const { listSessionRecords } = await import("./sessions.js");
+      const records = listSessionRecords().slice(0, limit);
+      if (records.length === 0) return text("No session records yet.");
+      return text(
+        records
+          .map(
+            (r) =>
+              `${r.updated} ${r.status === "in-progress" ? "●" : "○"} ${r.project ? `[${r.project}] ` : ""}${r.title} — ${r.resume}`,
+          )
+          .join("\n"),
+      );
+    }),
+  );
+
+  server.registerTool(
     "memory_sync",
     {
       title: "Sync memories from past sessions",
