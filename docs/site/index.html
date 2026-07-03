@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>llm-memory — your agent, with a memory of you</title>
+<meta name="description" content="A personal, self-learning memory system for LLM agents. Markdown is the database. It learns your preferences, lessons, and best practices from every session.">
+<style>
+:root{--bg:#0f1117;--panel:#171a23;--card:#1d2130;--text:#e6e9f0;--dim:#9aa3b5;--accent:#7aa2f7;--green:#9ece6a;--amber:#e0af68;--border:#2a2f42}
+*{box-sizing:border-box;margin:0}
+body{background:var(--bg);color:var(--text);font:16px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
+.wrap{max-width:1000px;margin:0 auto;padding:0 1.5rem}
+.hero{padding:5rem 0 3rem;text-align:center}
+.hero h1{font-size:2.6rem;letter-spacing:-.03em}
+.hero h1 .dot{color:var(--accent)}
+.hero p.tag{font-size:1.25rem;color:var(--dim);margin:1rem auto 0;max-width:620px}
+.cta{margin-top:2rem;display:flex;gap:.8rem;justify-content:center;flex-wrap:wrap}
+.btn{display:inline-block;padding:.7rem 1.5rem;border-radius:10px;font-weight:600}
+.btn.primary{background:var(--accent);color:#0b0e14}
+.btn.ghost{border:1px solid var(--border);color:var(--text)}
+.flow{background:var(--panel);border:1px solid var(--border);border-radius:14px;padding:1.4rem;margin:2.5rem auto 0;max-width:760px;text-align:left;overflow-x:auto}
+.flow pre{font:13px/1.7 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--dim)}
+.flow .hl{color:var(--accent)}
+section{padding:3rem 0}
+h2{font-size:1.5rem;margin-bottom:1.4rem;letter-spacing:-.02em}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:1rem}
+.card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:1.3rem}
+.card h3{font-size:1.02rem;margin-bottom:.4rem}
+.card h3 .ico{margin-right:.45rem}
+.card p{color:var(--dim);font-size:.92rem}
+.quote{border-left:3px solid var(--accent);padding:.2rem 0 .2rem 1.2rem;color:var(--dim);font-style:italic;margin:1.5rem 0}
+.numbers{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:1rem;text-align:center}
+.numbers .n{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:1.3rem}
+.numbers b{display:block;font-size:1.9rem;color:var(--green)}
+.numbers span{color:var(--dim);font-size:.85rem}
+pre.code{background:#11141d;border:1px solid var(--border);border-radius:10px;padding:1rem 1.2rem;overflow-x:auto;font:13.5px/1.7 ui-monospace,SFMono-Regular,Menlo,monospace}
+pre.code .c{color:var(--dim)}
+pre.code .g{color:var(--green)}
+footer{border-top:1px solid var(--border);padding:2rem 0 3rem;color:var(--dim);font-size:.85rem;text-align:center;margin-top:2rem}
+</style>
+</head>
+<body>
+
+<div class="hero wrap">
+  <h1>llm-memory<span class="dot">.</span></h1>
+  <p class="tag">Your agent forgets everything the moment a session ends.<br>This gives it a memory of <em>you</em> — built from every session, automatically.</p>
+  <div class="cta">
+    <a class="btn primary" href="../USAGE.md">Get started</a>
+    <a class="btn ghost" href="../TECHNICAL.md">How it works</a>
+  </div>
+  <div class="flow"><pre>
+session ends    ──▶ <span class="hl">extract</span>: what did the user correct, prefer, learn?
+                    <span class="hl">reconcile</span>: new? reinforces? contradicts? supersedes?
+                    <span class="hl">gate</span>: only twice-confirmed lessons become guidelines
+next session    ──▶ your memory index is already in context
+any session     ──▶ "remember this" · "what do I prefer?" · "sync my memory"</pre></div>
+</div>
+
+<section class="wrap">
+  <h2>What it remembers</h2>
+  <div class="grid">
+    <div class="card"><h3><span class="ico">⚙️</span>Preferences</h3><p>"Always pnpm, never npm." Corrections you make once stop being corrections you make weekly.</p></div>
+    <div class="card"><h3><span class="ico">🎓</span>Lessons</h3><p>Symptom, root cause, fix — captured from debugging sessions so the same bug costs you once.</p></div>
+    <div class="card"><h3><span class="ico">📌</span>Facts & dev context</h3><p>Project paths, config locations, GitHub/GitLab repos, machine setup. Time-bound facts expire on their own.</p></div>
+    <div class="card"><h3><span class="ico">📋</span>Procedures</h3><p>Release steps, deploy rituals, review practices — the way you actually do things.</p></div>
+    <div class="card"><h3><span class="ico">🪞</span>Personality</h3><p>Personal notes on how you think and work, classified by area — collected respectfully, promoted only when re-observed.</p></div>
+    <div class="card"><h3><span class="ico">🌱</span>Improvement suggestions</h3><p>Growth notes grounded in observed sessions — suggestions for you, kept separate from system feedback.</p></div>
+  </div>
+</section>
+
+<section class="wrap">
+  <h2>Why it doesn't turn into a junk drawer</h2>
+  <div class="grid">
+    <div class="card"><h3>Confirmation gating</h3><p>Inferred lessons need two independent sightings before they're auto-injected. One weird session can't pollute your guidelines (the ExpeL "self-confirmation trap" defense).</p></div>
+    <div class="card"><h3>Supersede, never delete</h3><p>Changed your mind? The old memory is invalidated, linked, and kept. Full history, Zep-style temporal integrity.</p></div>
+    <div class="card"><h3>Explicit beats inferred</h3><p>A machine guess can never silence something you actually said — enforced in code, not prompts.</p></div>
+    <div class="card"><h3>Secrets never stored</h3><p>Nine credential classes detected and redacted at write time; a memory that is mostly secret is refused. Keys belong in your keychain.</p></div>
+    <div class="card"><h3>Everything audited</h3><p>Every mutation, error, and redaction lands in an append-only journal with actor attribution. <code>llm-memory review</code> is the flight recorder.</p></div>
+    <div class="card"><h3>It files bugs on itself</h3><p>The dogfood loop: when extraction or an agent notices the memory system failing, it files an entry to its own improvement backlog.</p></div>
+  </div>
+</section>
+
+<section class="wrap">
+  <h2>Measured, not vibes</h2>
+  <div class="numbers">
+    <div class="n"><b>100%</b><span>Recall@5 — LongMemEval slice</span></div>
+    <div class="n"><b>80%</b><span>QA accuracy — temporal reasoning</span></div>
+    <div class="n"><b>86</b><span>tests, incl. real MCP/CLI integration</span></div>
+    <div class="n"><b>0</b><span>databases, embeddings, servers</span></div>
+  </div>
+  <p class="quote">Markdown is the database. Open <code>~/.memory</code> as an Obsidian vault and watch the graph — or run <code>llm-memory html --open</code> for the built-in viewer.</p>
+</section>
+
+<section class="wrap">
+  <h2>Install in a minute</h2>
+  <pre class="code"><span class="c"># macOS · Linux · Windows — needs Node 20+ and Claude Code</span>
+git clone &lt;repo&gt; llm-memory && cd llm-memory
+pnpm install && pnpm build && pnpm test
+node dist/index.js install     <span class="c"># hooks + MCP server; re-run to update; uninstall to remove</span>
+
+<span class="c"># then, in any Claude Code session:</span>
+<span class="g">"remember that I prefer conventional commits"</span>
+<span class="g">"what did I learn last week?"</span>
+<span class="g">"sync my memory from past sessions"</span></pre>
+</section>
+
+<footer>
+  <div class="wrap">
+    llm-memory — built by Pratiyush with Claude ·
+    <a href="../USAGE.md">usage guide</a> ·
+    <a href="../TECHNICAL.md">technical docs</a> ·
+    grounded in <a href="https://github.com/IAAR-Shanghai/Awesome-AI-Memory">Awesome-AI-Memory</a> research
+  </div>
+</footer>
+
+</body>
+</html>

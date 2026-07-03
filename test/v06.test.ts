@@ -1,0 +1,169 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { beforeEach, test } from "node:test";
+import { buildViewerHtml, mdToHtml } from "../src/html.js";
+import { createMemory, isIndexEligible } from "../src/memory.js";
+import { addMemory, globalStoreDir, rebuildIndex } from "../src/store.js";
+import { findSyncCandidates, projectDirToCwd, readSyncState, runSync } from "../src/sync.js";
+
+let home: string;
+let project: string;
+
+beforeEach(() => {
+  home = fs.mkdtempSync(path.join(os.tmpdir(), "llm-mem-v06-"));
+  project = fs.mkdtempSync(path.join(os.tmpdir(), "llm-mem-v06-proj-"));
+  process.env.LLM_MEMORY_HOME = home;
+  delete process.env.CLAUDE_PROJECTS_DIR;
+});
+
+// ---------------- new memory types ----------------
+
+test("personality and improvement types gate like lessons (×2 for inferred)", () => {
+  const personality = createMemory({
+    type: "personality",
+    source: "inferred",
+    summary: "Pratiyush likes to be challenged before implementation.",
+  });
+  assert.equal(isIndexEligible(personality), false);
+  personality.confirmations = 2;
+  assert.equal(isIndexEligible(personality), true);
+
+  const improvement = createMemory({
+    type: "improvement",
+    source: "explicit",
+    summary: "Consider smaller commits for easier reviews.",
+  });
+  assert.equal(isIndexEligible(improvement), true); // explicit is immediate
+});
+
+test("new types get their own index sections", () => {
+  const m = createMemory({
+    type: "improvement",
+    source: "explicit",
+    summary: "Batch related questions instead of one-at-a-time.",
+  });
+  addMemory(globalStoreDir(), "global", m, project);
+  const index = rebuildIndex(globalStoreDir(), "global");
+  assert.match(index, /## Improvement Suggestions/);
+  assert.match(index, /Batch related questions/);
+});
+
+// ---------------- md → html ----------------
+
+test("mdToHtml renders the memory-body subset", () => {
+  const html = mdToHtml(
+    "Summary with **bold** and `code`.\n\n- item one\n- item [link](https://example.com)\n\n```\nraw < code >\n```\n\nSee [[other-memory]].",
+  );
+  assert.match(html, /<strong>bold<\/strong>/);
+  assert.match(html, /<code>code<\/code>/);
+  assert.match(html, /<ul>\n<li>item one<\/li>/);
+  assert.match(html, /<a href="https:\/\/example.com" rel="noopener">link<\/a>/);
+  assert.match(html, /<pre><code>\nraw &lt; code &gt;/);
+  assert.match(html, /<a class="wiki" href="#m-other-memory">other-memory<\/a>/);
+});
+
+test("mdToHtml escapes hostile content (memories are untrusted input)", () => {
+  const html = mdToHtml('<script>alert("xss")</script> and <img onerror=x>');
+  assert.doesNotMatch(html, /<script>/);
+  assert.match(html, /&lt;script&gt;/);
+  assert.doesNotMatch(html, /<img/);
+});
+
+test("buildViewerHtml produces tabs, cards, and stats", () => {
+  const m = createMemory({
+    type: "preference",
+    source: "explicit",
+    summary: "Pratiyush prefers dark themes.",
+    tags: ["ui"],
+  });
+  const entry = addMemory(globalStoreDir(), "global", m, project);
+  const html = buildViewerHtml([entry]);
+  assert.match(html, /data-tab="preference"/);
+  assert.match(html, /data-tab="personality"/);
+  assert.match(html, /data-tab="dogfood"/);
+  assert.match(html, /id="m-pratiyush-prefers-dark-themes"/);
+  assert.match(html, /prefers dark themes/);
+  assert.match(html, /<b>1<\/b><span>memories<\/span>/);
+});
+
+// ---------------- sync ----------------
+
+function fakeTranscript(dir: string, name: string, ageMinutes: number): string {
+  const fixture = fs.readFileSync(
+    path.join(path.dirname(new URL(import.meta.url).pathname), "fixtures", "fake-transcript.jsonl"),
+    "utf8",
+  );
+  const padded = `${fixture}${JSON.stringify({ type: "summary", summary: "x".repeat(5000) })}\n`;
+  const file = path.join(dir, name);
+  fs.writeFileSync(file, padded);
+  const t = Date.now() / 1000 - ageMinutes * 60;
+  fs.utimesSync(file, t, t);
+  return file;
+}
+
+test("sync: watermark lifecycle — find, process, don't reprocess", async () => {
+  const projectsRoot = fs.mkdtempSync(path.join(os.tmpdir(), "llm-mem-claude-"));
+  process.env.CLAUDE_PROJECTS_DIR = projectsRoot;
+  const projDir = path.join(projectsRoot, "-Users-nobody-fake");
+  fs.mkdirSync(projDir);
+  fakeTranscript(projDir, "session-a.jsonl", 60);
+  fakeTranscript(projDir, "session-b.jsonl", 30);
+  fakeTranscript(projDir, "too-fresh.jsonl", 1); // live session — grace period
+  fs.writeFileSync(path.join(projDir, "tiny.jsonl"), "{}\n"); // under size prefilter
+
+  const found = findSyncCandidates(readSyncState());
+  assert.equal(found.length, 2);
+  assert.ok(found[0]!.mtimeMs < found[1]!.mtimeMs); // oldest first
+
+  const mockLLM = async (prompt: string): Promise<string> => {
+    if (prompt.includes("memory-extraction")) {
+      return JSON.stringify([
+        {
+          type: "fact",
+          scope: "global",
+          source: "inferred",
+          summary: "Pratiyush keeps projects under ~/Desktop/AI.",
+          detail: "",
+          tags: ["projects", "paths"],
+          importance: 6,
+        },
+      ]);
+    }
+    return '[{"index":0,"action":"CONFIRM","targetId":"pratiyush-keeps-projects-under-desktop-ai"}]';
+  };
+
+  const summary = await runSync(10, false, { llm: mockLLM });
+  assert.equal(summary.processed, 2);
+  assert.equal(summary.errors, 0);
+  assert.equal(summary.remaining, 0);
+
+  // second run: nothing new
+  assert.equal(findSyncCandidates(readSyncState()).length, 0);
+  const again = await runSync(10, false, { llm: mockLLM });
+  assert.equal(again.processed, 0);
+
+  // touching a transcript makes it a candidate again
+  const now = Date.now() / 1000 - 6 * 60;
+  fs.utimesSync(path.join(projDir, "session-a.jsonl"), now, now);
+  assert.equal(findSyncCandidates(readSyncState()).length, 1);
+});
+
+test("sync respects the limit and reports the remainder", async () => {
+  const projectsRoot = fs.mkdtempSync(path.join(os.tmpdir(), "llm-mem-claude-"));
+  process.env.CLAUDE_PROJECTS_DIR = projectsRoot;
+  const projDir = path.join(projectsRoot, "-tmp-x");
+  fs.mkdirSync(projDir);
+  for (let i = 0; i < 3; i++) fakeTranscript(projDir, `s${i}.jsonl`, 30 + i);
+
+  const summary = await runSync(2, true); // dry-run needs no LLM
+  assert.equal(summary.scanned, 3);
+  assert.equal(summary.remaining, 1);
+});
+
+test("projectDirToCwd reconstructs real paths and guesses gracefully", () => {
+  const sanitized = project.replace(/\//g, "-"); // an existing dir round-trips
+  assert.equal(projectDirToCwd(sanitized), project);
+  assert.equal(projectDirToCwd("-no-such-root-anywhere"), "/no/such/root/anywhere");
+});

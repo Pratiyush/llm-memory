@@ -78,7 +78,7 @@ export function buildServer(cwd = process.cwd()): McpServer {
     {
       title: "Recall memories",
       description:
-        "Search Pratiyush's long-term memory (preferences, lessons, facts, procedures) by keywords. " +
+        "Search Pratiyush's long-term memory (preferences, lessons, facts, procedures, personality notes, improvement suggestions) by keywords. " +
         "Call when past preferences, decisions, conventions, or lessons might be relevant to the task, " +
         "or when the user refers to something from a previous session. For temporal questions " +
         "('what did I learn last week') pass since/before with an empty query. Cheap: no LLM behind it.",
@@ -222,6 +222,49 @@ export function buildServer(cwd = process.cwd()): McpServer {
     guarded("memory_dogfood", async ({ title, detail }) => {
       fileDogfood({ source: "mcp", title, detail });
       return text("Filed to the dogfood backlog. Review with `llm-memory dogfood`.");
+    }),
+  );
+
+  server.registerTool(
+    "memory_sync",
+    {
+      title: "Sync memories from past sessions",
+      description:
+        "Backfill long-term memory from PAST Claude Code session transcripts that haven't been " +
+        "processed yet (tracked by a watermark — each sync continues from the last one). Call when the " +
+        "user asks to sync/backfill/catch up their memory. Runs in the background (~2 LLM calls per " +
+        "transcript); results land in the store and can be checked with `llm-memory review`.",
+      inputSchema: {
+        limit: z.number().int().min(1).max(100).default(10).describe("Max transcripts to process this run"),
+        dryRun: z.boolean().default(false).describe("Only report what would be synced"),
+      },
+    },
+    guarded("memory_sync", async ({ limit, dryRun }) => {
+      const { findSyncCandidates, readSyncState } = await import("./sync.js");
+      const pending = findSyncCandidates(readSyncState()).length;
+      if (pending === 0) return text("Nothing to sync — all past sessions are already processed.");
+      if (dryRun)
+        return text(`${pending} unprocessed transcript(s); would sync ${Math.min(limit, pending)} now.`);
+
+      const { spawn } = await import("node:child_process");
+      const { default: fs } = await import("node:fs");
+      const path = await import("node:path");
+      const { fileURLToPath } = await import("node:url");
+      const cliPath = fileURLToPath(new URL("./index.js", import.meta.url));
+      fs.mkdirSync(globalStoreDir(), { recursive: true });
+      const logFd = fs.openSync(path.join(globalStoreDir(), "extract.log"), "a");
+      fs.writeSync(logFd, `\n[${new Date().toISOString()}] memory_sync limit=${limit}\n`);
+      const child = spawn(process.execPath, [cliPath, "sync", "--limit", String(limit)], {
+        detached: true,
+        stdio: ["ignore", logFd, logFd],
+        env: process.env,
+      });
+      child.unref();
+      fs.closeSync(logFd);
+      return text(
+        `Syncing up to ${Math.min(limit, pending)} of ${pending} unprocessed transcript(s) in the background ` +
+          `(~2 LLM calls each). Progress: ~/.memory/extract.log; results: llm-memory review.`,
+      );
     }),
   );
 

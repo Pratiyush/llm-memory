@@ -31,9 +31,28 @@ const DEFAULT_CONFIG: StoreConfig = {
   indexBudgetLines: 200,
 };
 
-/** The global store (~/.llm-memory), overridable via LLM_MEMORY_HOME for tests. */
+/** Default global store: <home>/.memory — works on macOS, Linux, and Windows. */
+export function defaultStoreDir(): string {
+  return path.join(os.homedir(), ".memory");
+}
+
+/** Pre-v0.6 store location, still honored until `llm-memory install` migrates it. */
+export function legacyStoreDir(): string {
+  return path.join(os.homedir(), ".llm-memory");
+}
+
+/**
+ * The global store, resolved in order: LLM_MEMORY_HOME override → ~/.memory →
+ * legacy ~/.llm-memory (when it exists and ~/.memory doesn't yet — so an
+ * un-migrated install keeps working) → ~/.memory.
+ */
 export function globalStoreDir(): string {
-  return process.env.LLM_MEMORY_HOME || path.join(os.homedir(), ".llm-memory");
+  if (process.env.LLM_MEMORY_HOME) return process.env.LLM_MEMORY_HOME;
+  const modern = defaultStoreDir();
+  if (fs.existsSync(modern)) return modern;
+  const legacy = legacyStoreDir();
+  if (fs.existsSync(legacy)) return legacy;
+  return modern;
 }
 
 /**
@@ -166,6 +185,8 @@ const TYPE_HEADINGS: Record<MemoryType, string> = {
   lesson: "Lessons",
   fact: "Facts",
   procedure: "Procedures",
+  personality: "Personality",
+  improvement: "Improvement Suggestions",
 };
 
 /**

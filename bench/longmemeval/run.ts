@@ -50,20 +50,22 @@ const { values } = parseArgs({
     limit: { type: "string", default: "20" },
     mode: { type: "string", default: "verbatim" },
     k: { type: "string", default: "5" },
+    // the dataset is ordered by question_type — stride sampling mixes types
+    stride: { type: "string", default: "1" },
   },
 });
 if (!values.data) {
   console.error(
-    "usage: pnpm tsx bench/longmemeval/run.ts --data <longmemeval_*.json> [--limit N] [--mode verbatim|extract]",
+    "usage: pnpm tsx bench/longmemeval/run.ts --data <longmemeval_*.json> [--limit N] [--stride N] [--mode verbatim|extract]",
   );
   process.exit(1);
 }
 
 const K = Number(values.k);
-const questions: LmeQuestion[] = JSON.parse(fs.readFileSync(values.data, "utf8")).slice(
-  0,
-  Number(values.limit),
-);
+const stride = Math.max(1, Number(values.stride) || 1);
+const questions: LmeQuestion[] = (JSON.parse(fs.readFileSync(values.data, "utf8")) as LmeQuestion[])
+  .filter((_, i) => i % stride === 0)
+  .slice(0, Number(values.limit));
 // Match the 8-char provenance ids the extraction pipeline stores; LME ids
 // share an "answer_" prefix that must go first or everything collides.
 const shortId = (s: string) =>

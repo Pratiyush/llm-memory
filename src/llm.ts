@@ -1,7 +1,23 @@
 import { spawn } from "node:child_process";
-import { loadConfig } from "./store.js";
+import fs from "node:fs";
+import path from "node:path";
+import { globalStoreDir, loadConfig } from "./store.js";
 
 const TIMEOUT_MS = 240_000;
+
+/**
+ * `--mcp-config` as a FILE path instead of inline JSON: inline braces need
+ * shell quoting on Windows (where .cmd spawning requires shell:true), a file
+ * path never does. Written once into the store dir.
+ */
+function emptyMcpConfigPath(): string {
+  const file = path.join(globalStoreDir(), ".mcp-empty.json");
+  if (!fs.existsSync(file)) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, '{"mcpServers":{}}\n');
+  }
+  return file;
+}
 
 /**
  * Run one text-in/text-out LLM call. Default backend is `claude -p` (already
@@ -25,7 +41,7 @@ async function runClaudeCli(prompt: string, model: string): Promise<string> {
     "",
     "--strict-mcp-config",
     "--mcp-config",
-    '{"mcpServers":{}}',
+    emptyMcpConfigPath(),
     "--no-session-persistence",
   ];
   const stdout = await run("claude", args, prompt, {
@@ -74,7 +90,18 @@ async function runSdk(prompt: string, model: string): Promise<string> {
 
 function run(cmd: string, args: string[], input: string, env: NodeJS.ProcessEnv): Promise<string> {
   return new Promise((resolve, reject) => {
-    const child = spawn(cmd, args, { env, stdio: ["pipe", "pipe", "pipe"] });
+    // Windows: CLIs install as .cmd shims, which Node can only spawn via a
+    // shell — and a shell drops empty args ("--tools", "") and splits paths
+    // with spaces, so quote every arg that needs it before joining.
+    const win = process.platform === "win32";
+    const shellArgs = win
+      ? args.map((a) => (a === "" || /[\s"]/.test(a) ? `"${a.replace(/"/g, '\\"')}"` : a))
+      : args;
+    const child = spawn(cmd, shellArgs, {
+      env,
+      stdio: ["pipe", "pipe", "pipe"],
+      shell: win,
+    });
     let stdout = "";
     let stderr = "";
     const timer = setTimeout(() => {

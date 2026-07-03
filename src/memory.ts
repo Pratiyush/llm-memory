@@ -1,8 +1,22 @@
 import matter from "gray-matter";
 import { z } from "zod";
 
-/** The four memory kinds — each has its own promotion/retention policy (MIRIX-style). */
-export const MEMORY_TYPES = ["preference", "lesson", "fact", "procedure"] as const;
+/**
+ * Memory kinds — each with its own promotion/retention policy (MIRIX-style).
+ * preference/lesson/fact/procedure cover how the user works; personality
+ * holds personal notes about who they are (traits, style, life context,
+ * classified by tags into areas); improvement holds suggestions FOR the user
+ * (habits, growth ideas) — distinct from the dogfood backlog, which is about
+ * this system itself.
+ */
+export const MEMORY_TYPES = [
+  "preference",
+  "lesson",
+  "fact",
+  "procedure",
+  "personality",
+  "improvement",
+] as const;
 export type MemoryType = (typeof MEMORY_TYPES)[number];
 
 /** explicit = the user said it; inferred = the system deduced it. Explicit wins conflicts. */
@@ -105,11 +119,19 @@ export function isDecayed(m: Memory, now = new Date()): boolean {
  * explicit memories qualify immediately; inferred facts/preferences after one
  * observation; inferred lessons/procedures only once re-confirmed (>=2).
  */
+/** Inferred types that need a second, independent sighting before promotion. */
+const SLOW_PROMOTION_TYPES: ReadonlySet<MemoryType> = new Set([
+  "lesson",
+  "procedure",
+  "personality", // one-session personality readings are noise until re-observed
+  "improvement",
+]);
+
 export function isIndexEligible(m: Memory, now = new Date()): boolean {
   if (!isActive(m, now)) return false;
   if (isDecayed(m, now)) return false;
   if (m.source === "explicit") return true;
-  if (m.type === "lesson" || m.type === "procedure") return m.confirmations >= 2;
+  if (SLOW_PROMOTION_TYPES.has(m.type)) return m.confirmations >= 2;
   return m.confirmations >= 1;
 }
 

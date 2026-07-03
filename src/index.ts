@@ -15,7 +15,10 @@ Usage:
   llm-memory consolidate [--dry-run]   Merge near-duplicates, then prune
   llm-memory stats                     Store health at a glance
   llm-memory dogfood [add <t>|done <n>|--all]   Self-improvement backlog
-  llm-memory install                   Wire Claude Code hooks + print MCP registration
+  llm-memory sync [--limit n] [--dry-run]       Backfill memories from past sessions
+  llm-memory html [--open]             Generate the HTML memory viewer
+  llm-memory install                   Wire (or update) Claude Code hooks + MCP server
+  llm-memory uninstall [--purge]       Remove hooks + MCP registration (data kept unless --purge)
 `;
 
 async function main(): Promise<void> {
@@ -137,6 +140,24 @@ async function main(): Promise<void> {
     case "dogfood": {
       const { runDogfoodCli } = await import("./dogfood.js");
       await runDogfoodCli(rest);
+      return;
+    }
+
+    case "sync": {
+      const { runSyncCli } = await import("./sync.js");
+      await runSyncCli(rest);
+      return;
+    }
+
+    case "html": {
+      const { runHtmlCli } = await import("./html.js");
+      await runHtmlCli(rest);
+      return;
+    }
+
+    case "uninstall": {
+      const { runUninstall } = await import("./install.js");
+      await runUninstall(rest);
       return;
     }
 
