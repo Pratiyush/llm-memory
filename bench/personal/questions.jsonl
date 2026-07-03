@@ -1,0 +1,2 @@
+{"question": "What language does Pratiyush prefer for new tools?", "query": "typescript python language preference", "expectIdContains": "typescript"}
+{"question": "How complex should solutions be?", "query": "simple complexity infrastructure", "expectIdContains": "prefers-typescript-over-python"}

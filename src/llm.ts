@@ -30,9 +30,15 @@ async function runClaudeCli(prompt: string, model: string): Promise<string> {
     LLM_MEMORY_NO_HOOK: "1",
   });
   try {
-    const wrapper = JSON.parse(stdout);
-    if (wrapper.subtype && wrapper.subtype !== "success") {
-      throw new Error(`claude -p returned ${wrapper.subtype}`);
+    // --output-format json emits either a single result object (older CLIs)
+    // or an array of events whose last "result" element carries the reply.
+    const parsed = JSON.parse(stdout);
+    const wrapper = Array.isArray(parsed)
+      ? parsed.findLast((e) => e?.type === "result")
+      : parsed;
+    if (!wrapper) throw new Error("no result event in output");
+    if (wrapper.is_error || (wrapper.subtype && wrapper.subtype !== "success")) {
+      throw new Error(`claude -p returned ${wrapper.subtype ?? "error"}`);
     }
     if (typeof wrapper.result !== "string") throw new Error("no result field");
     return wrapper.result;

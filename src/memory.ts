@@ -89,14 +89,18 @@ export function isIndexEligible(m: Memory, now = new Date()): boolean {
 }
 
 function slugifyRaw(text: string, maxLen: number): string {
-  return text
+  let slug = text
     .toLowerCase()
     .normalize("NFKD")
     .replace(/[̀-ͯ]/g, "")
     .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, maxLen)
-    .replace(/-+$/g, "");
+    .replace(/^-+|-+$/g, "");
+  if (slug.length > maxLen) {
+    slug = slug.slice(0, maxLen);
+    const cut = slug.lastIndexOf("-"); // don't truncate mid-word
+    if (cut > 20) slug = slug.slice(0, cut);
+  }
+  return slug.replace(/-+$/g, "");
 }
 
 export function slugify(text: string, maxLen = 60): string {

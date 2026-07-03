@@ -191,16 +191,19 @@ export interface ExtractionResult {
 
 export async function runExtraction(
   transcriptPath: string,
-  opts: { cwd: string; sessionId?: string; dryRun?: boolean },
+  opts: { cwd: string; sessionId?: string; dryRun?: boolean; minUserTurns?: number },
   deps: ExtractionDeps = {}
 ): Promise<ExtractionResult> {
   const llm = deps.llm ?? runLLM;
   const jsonl = fs.readFileSync(transcriptPath, "utf8");
   const compressed = compressTranscript(jsonl);
-  const sessionId = (opts.sessionId ?? compressed.sessionId ?? path.basename(transcriptPath, ".jsonl")).slice(0, 8);
+  const sessionId = (opts.sessionId ?? compressed.sessionId ?? path.basename(transcriptPath, ".jsonl"))
+    .slice(0, 8)
+    .replace(/-+$/, "");
 
-  if (compressed.userTurns < MIN_USER_TURNS) {
-    return { skipped: `only ${compressed.userTurns} user turns (<${MIN_USER_TURNS})`, candidates: [], decisions: [] };
+  const minTurns = opts.minUserTurns ?? MIN_USER_TURNS;
+  if (compressed.userTurns < minTurns) {
+    return { skipped: `only ${compressed.userTurns} user turns (<${minTurns})`, candidates: [], decisions: [] };
   }
 
   // 1. extract candidates
