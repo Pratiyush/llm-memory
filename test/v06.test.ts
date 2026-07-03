@@ -71,6 +71,15 @@ test("mdToHtml escapes hostile content (memories are untrusted input)", () => {
   assert.doesNotMatch(html, /<img/);
 });
 
+test("viewer is light by default with a persisted dark toggle", () => {
+  const html = buildViewerHtml([]);
+  // :root (default, light) comes first; dark palette only under [data-theme=dark]
+  assert.ok(html.indexOf(":root{--bg:#f6f7f9") < html.indexOf("[data-theme=dark]{--bg:#0f1117"));
+  assert.doesNotMatch(html, /<html[^>]*data-theme/); // no dark attr baked in — light default
+  assert.match(html, /id="theme"/);
+  assert.match(html, /llm-memory-theme/); // localStorage persistence
+});
+
 test("buildViewerHtml produces tabs, cards, and stats", () => {
   const m = createMemory({
     type: "preference",

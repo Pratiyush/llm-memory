@@ -86,21 +86,24 @@ export function mdToHtml(md: string): string {
 }
 
 const CSS = `
-:root{--bg:#0f1117;--panel:#171a23;--card:#1d2130;--text:#e6e9f0;--dim:#9aa3b5;--accent:#7aa2f7;--green:#9ece6a;--red:#f7768e;--amber:#e0af68;--border:#2a2f42}
+:root{--bg:#f6f7f9;--panel:#ffffff;--card:#ffffff;--text:#1c2333;--dim:#5b6577;--accent:#3d6ae0;--green:#188045;--red:#c4314b;--amber:#b45309;--border:#e3e7ef;--code:#eef1f6;--oncolor:#ffffff;--shadow:0 1px 3px rgba(16,24,40,.07)}
+[data-theme=dark]{--bg:#0f1117;--panel:#171a23;--card:#1d2130;--text:#e6e9f0;--dim:#9aa3b5;--accent:#7aa2f7;--green:#9ece6a;--red:#f7768e;--amber:#e0af68;--border:#2a2f42;--code:#11141d;--oncolor:#0b0e14;--shadow:none}
 *{box-sizing:border-box;margin:0}
 body{background:var(--bg);color:var(--text);font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;padding:0 0 4rem}
-header{padding:2.2rem 2rem 1.2rem;max-width:1080px;margin:0 auto}
+header{padding:2.2rem 2rem 1.2rem;max-width:1080px;margin:0 auto;display:flex;justify-content:space-between;align-items:flex-start;gap:1rem}
 h1{font-size:1.6rem;letter-spacing:-.02em}
 h1 .dot{color:var(--accent)}
 .sub{color:var(--dim);margin-top:.3rem;font-size:.92rem}
+#theme{background:var(--panel);border:1px solid var(--border);border-radius:999px;padding:.4rem .9rem;font:inherit;font-size:.85rem;color:var(--dim);cursor:pointer;box-shadow:var(--shadow);flex-shrink:0}
+#theme:hover{color:var(--text)}
 nav{display:flex;gap:.4rem;flex-wrap:wrap;padding:0 2rem;max-width:1080px;margin:1rem auto 0}
-nav button{background:var(--panel);color:var(--dim);border:1px solid var(--border);border-radius:999px;padding:.42rem 1rem;font:inherit;font-size:.88rem;cursor:pointer}
+nav button{background:var(--panel);color:var(--dim);border:1px solid var(--border);border-radius:999px;padding:.42rem 1rem;font:inherit;font-size:.88rem;cursor:pointer;box-shadow:var(--shadow)}
 nav button:hover{color:var(--text)}
-nav button.on{background:var(--accent);border-color:var(--accent);color:#0b0e14;font-weight:600}
+nav button.on{background:var(--accent);border-color:var(--accent);color:var(--oncolor);font-weight:600}
 nav button .n{opacity:.7;font-size:.8em;margin-left:.35em}
 main{max-width:1080px;margin:1.2rem auto;padding:0 2rem}
 section{display:none}section.on{display:block}
-.card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:1rem 1.2rem;margin-bottom:.9rem}
+.card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:1rem 1.2rem;margin-bottom:.9rem;box-shadow:var(--shadow)}
 .card h3{font-size:1rem;margin-bottom:.35rem}
 .card .meta{color:var(--dim);font-size:.78rem;display:flex;gap:.7rem;flex-wrap:wrap;margin-bottom:.5rem}
 .badge{border:1px solid var(--border);border-radius:6px;padding:.05rem .45rem}
@@ -111,11 +114,11 @@ section{display:none}section.on{display:block}
 .tag{color:var(--dim);font-size:.78rem;margin-right:.5rem}
 .body{color:var(--text)}
 .body p{margin:.4rem 0}
-.body code,pre code{background:#11141d;border:1px solid var(--border);border-radius:5px;padding:.05rem .35rem;font-size:.85em}
-pre{background:#11141d;border:1px solid var(--border);border-radius:8px;padding:.8rem;overflow-x:auto;margin:.5rem 0}
+.body code,pre code{background:var(--code);border:1px solid var(--border);border-radius:5px;padding:.05rem .35rem;font-size:.85em}
+pre{background:var(--code);border:1px solid var(--border);border-radius:8px;padding:.8rem;overflow-x:auto;margin:.5rem 0}
 a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
 .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:.8rem;margin-bottom:1rem}
-.stat{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:1rem;text-align:center}
+.stat{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:1rem;text-align:center;box-shadow:var(--shadow)}
 .stat b{display:block;font-size:1.6rem;color:var(--accent)}
 .stat span{color:var(--dim);font-size:.8rem}
 .empty{color:var(--dim);padding:2rem;text-align:center}
@@ -211,12 +214,28 @@ ${d.detail ? `<div class="body">${mdToHtml(d.detail)}</div>` : ""}
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>llm-memory — what your agent knows about you</title><style>${CSS}</style></head>
 <body>
-<header><h1>llm-memory<span class="dot">.</span></h1>
-<div class="sub">Generated ${now.toISOString().slice(0, 16).replace("T", " ")} · files are the source of truth — edit them, not this page</div></header>
+<header>
+<div><h1>llm-memory<span class="dot">.</span></h1>
+<div class="sub">Generated ${now.toISOString().slice(0, 16).replace("T", " ")} · files are the source of truth — edit them, not this page</div></div>
+<button id="theme" title="Toggle light/dark">🌙 Dark</button>
+</header>
 <nav>${tabs.map((t, i) => `<button class="${i === 0 ? "on" : ""}" data-tab="${t.id}">${t.label}<span class="n">${t.count}</span></button>`).join("")}</nav>
 <main>${tabs.map((t, i) => `<section id="tab-${t.id}" class="${i === 0 ? "on" : ""}">${t.body}</section>`).join("\n")}</main>
 <footer>llm-memory · markdown in ~/.memory · <code>llm-memory html</code> regenerates this file</footer>
 <script>
+// theme: LIGHT by default; dark opt-in, remembered per browser
+const themeBtn = document.getElementById("theme");
+const applyTheme = (dark) => {
+  if (dark) document.documentElement.dataset.theme = "dark";
+  else delete document.documentElement.dataset.theme;
+  themeBtn.textContent = dark ? "☀️ Light" : "🌙 Dark";
+};
+applyTheme(localStorage.getItem("llm-memory-theme") === "dark");
+themeBtn.addEventListener("click", () => {
+  const dark = document.documentElement.dataset.theme !== "dark";
+  localStorage.setItem("llm-memory-theme", dark ? "dark" : "light");
+  applyTheme(dark);
+});
 for (const b of document.querySelectorAll("nav button")) b.addEventListener("click", () => {
   document.querySelectorAll("nav button").forEach(x => x.classList.remove("on"));
   document.querySelectorAll("main section").forEach(x => x.classList.remove("on"));
