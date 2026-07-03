@@ -1,11 +1,15 @@
-import { MemoryType, Scope, isActive, recencyFactor, summaryOf } from "./memory.js";
-import { StoreEntry } from "./store.js";
+import { isActive, type MemoryType, recencyFactor, type Scope, summaryOf } from "./memory.js";
+import type { StoreEntry } from "./store.js";
 
 export interface SearchOpts {
   type?: MemoryType;
   scope?: Scope | "both";
   limit?: number;
   includeInactive?: boolean;
+  /** Temporal recall: only memories created or confirmed on/after this date (YYYY-MM-DD). */
+  since?: string;
+  /** Only memories created or confirmed before this date (YYYY-MM-DD). */
+  before?: string;
 }
 
 export interface Hit {
@@ -23,11 +27,56 @@ export interface SearchIndex {
 }
 
 const STOPWORDS = new Set([
-  "a", "an", "and", "are", "as", "at", "be", "but", "by", "do", "does", "for",
-  "from", "has", "have", "how", "i", "in", "is", "it", "its", "me", "my", "not",
-  "of", "on", "or", "our", "should", "that", "the", "their", "them", "they",
-  "this", "to", "use", "user", "was", "we", "what", "when", "where", "which",
-  "who", "why", "will", "with", "you", "your",
+  "a",
+  "an",
+  "and",
+  "are",
+  "as",
+  "at",
+  "be",
+  "but",
+  "by",
+  "do",
+  "does",
+  "for",
+  "from",
+  "has",
+  "have",
+  "how",
+  "i",
+  "in",
+  "is",
+  "it",
+  "its",
+  "me",
+  "my",
+  "not",
+  "of",
+  "on",
+  "or",
+  "our",
+  "should",
+  "that",
+  "the",
+  "their",
+  "them",
+  "they",
+  "this",
+  "to",
+  "use",
+  "user",
+  "was",
+  "we",
+  "what",
+  "when",
+  "where",
+  "which",
+  "who",
+  "why",
+  "will",
+  "with",
+  "you",
+  "your",
 ]);
 
 export function tokenize(text: string): string[] {
@@ -45,10 +94,49 @@ interface Doc {
   bodyTokens: Set<string>;
 }
 
+/**
+ * Near-duplicate detection for the write path (dedup v2).
+ *
+ * Token-set overlap between a candidate and each existing active memory:
+ * Jaccard catches paraphrases of similar length; containment catches a short
+ * restatement of a longer memory ("prefers pnpm" vs the full sentence).
+ * Purely lexical on purpose — it runs before any LLM reconciliation and
+ * must be cheap, deterministic, and testable.
+ */
+export function findNearDuplicate(
+  input: { summary: string; tags?: string[]; type?: MemoryType },
+  entries: StoreEntry[],
+  thresholds = { jaccard: 0.5, containment: 0.8 },
+): StoreEntry | undefined {
+  const a = new Set(tokenize(`${input.summary} ${(input.tags ?? []).join(" ")}`));
+  if (a.size === 0) return undefined;
+
+  let best: { entry: StoreEntry; score: number } | undefined;
+  for (const entry of entries) {
+    const m = entry.memory;
+    if (!isActive(m)) continue;
+    if (input.type && m.type !== input.type) continue;
+    const b = new Set(tokenize(`${summaryOf(m)} ${m.tags.join(" ")} ${m.id}`));
+    if (b.size === 0) continue;
+
+    let intersection = 0;
+    for (const t of a) if (b.has(t)) intersection += 1;
+    const jaccard = intersection / (a.size + b.size - intersection);
+    const containment = intersection / Math.min(a.size, b.size);
+
+    const isDup = jaccard >= thresholds.jaccard || containment >= thresholds.containment;
+    if (isDup && (!best || jaccard > best.score)) best = { entry, score: jaccard };
+  }
+  return best?.entry;
+}
+
 export class KeywordIndex implements SearchIndex {
   private docs: Doc[];
 
-  constructor(entries: StoreEntry[], private now = new Date()) {
+  constructor(
+    entries: StoreEntry[],
+    private now = new Date(),
+  ) {
     this.docs = entries.map((entry) => ({
       entry,
       tagTokens: new Set(entry.memory.tags.flatMap(tokenize)),
@@ -58,17 +146,30 @@ export class KeywordIndex implements SearchIndex {
     }));
   }
 
+  /**
+   * Keyword-ranked search with optional temporal window. An empty query with
+   * a `since`/`before` window switches to "recent mode": every memory in the
+   * window, newest first — this answers "what did I learn last week" without
+   * needing any keywords.
+   */
   search(query: string, opts: SearchOpts = {}): Hit[] {
     const terms = [...new Set(tokenize(query))];
-    if (terms.length === 0) return [];
+    const temporalOnly = terms.length === 0 && Boolean(opts.since || opts.before);
+    if (terms.length === 0 && !temporalOnly) return [];
     const limit = opts.limit ?? 5;
     const hits: Hit[] = [];
 
     for (const doc of this.docs) {
       const m = doc.entry.memory;
-      if (!opts.includeInactive && !isActive(m)) continue;
+      if (!opts.includeInactive && !isActive(m, this.now)) continue;
       if (opts.type && m.type !== opts.type) continue;
       if (opts.scope && opts.scope !== "both" && doc.entry.scope !== opts.scope) continue;
+      if (!inWindow(m, opts.since, opts.before)) continue;
+
+      if (temporalOnly) {
+        hits.push({ entry: doc.entry, score: Date.parse(m.lastConfirmed) || 0 });
+        continue;
+      }
 
       let raw = 0;
       for (const term of terms) {
@@ -84,4 +185,20 @@ export class KeywordIndex implements SearchIndex {
 
     return hits.sort((a, b) => b.score - a.score).slice(0, limit);
   }
+}
+
+/** Memory activity (created or last confirmed) intersects the [since, before) window. */
+function inWindow(m: { created: string; lastConfirmed: string }, since?: string, before?: string): boolean {
+  if (!since && !before) return true;
+  const created = Date.parse(m.created);
+  const confirmed = Date.parse(m.lastConfirmed);
+  if (since) {
+    const s = Date.parse(since);
+    if (!Number.isNaN(s) && created < s && confirmed < s) return false;
+  }
+  if (before) {
+    const b = Date.parse(before);
+    if (!Number.isNaN(b) && created >= b && confirmed >= b) return false;
+  }
+  return true;
 }

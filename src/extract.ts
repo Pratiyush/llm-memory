@@ -3,28 +3,31 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { z } from "zod";
+import { audit, captureError } from "./audit.js";
+import { fileDogfood } from "./dogfood.js";
+import { GuardrailError, sanitizeContent, storeHealthWarning } from "./guardrails.js";
+import { parseJsonArray, runLLM } from "./llm.js";
 import {
-  MEMORY_SOURCES,
-  MEMORY_TYPES,
-  Scope,
   clampImportance,
   createMemory,
+  MEMORY_SOURCES,
+  MEMORY_TYPES,
   normalizeTags,
+  type Scope,
   summaryOf,
 } from "./memory.js";
-import { KeywordIndex } from "./recall.js";
-import { confirmEntry, contradictEntry, supersedeEntry } from "./ops.js";
+import { auditRedactions, confirmEntry, contradictEntry, supersedeEntry } from "./ops.js";
+import { findNearDuplicate, KeywordIndex } from "./recall.js";
 import {
-  StoreEntry,
+  activeCount,
   addMemory,
-  appendLog,
   globalStoreDir,
   loadAll,
   projectStoreDir,
   rebuildAllIndexes,
+  type StoreEntry,
   saveEntry,
 } from "./store.js";
-import { parseJsonArray, runLLM } from "./llm.js";
 
 const MAX_TRANSCRIPT_CHARS = 150_000;
 const MIN_USER_TURNS = 4;
@@ -55,9 +58,7 @@ function blockToText(block: Record<string, unknown>): string {
         typeof block.content === "string"
           ? block.content
           : Array.isArray(block.content)
-            ? block.content
-                .map((b) => (typeof b?.text === "string" ? b.text : ""))
-                .join(" ")
+            ? block.content.map((b) => (typeof b?.text === "string" ? b.text : "")).join(" ")
             : "";
       return `[tool error] ${content.slice(0, 200)}`;
     }
@@ -148,6 +149,11 @@ const CandidateSchema = z.object({
   detail: z.string().catch(""),
   tags: z.array(z.coerce.string()).catch([]),
   importance: z.coerce.number().catch(5),
+  validUntil: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .nullish()
+    .catch(null),
 });
 export type Candidate = z.infer<typeof CandidateSchema>;
 
@@ -192,7 +198,7 @@ export interface ExtractionResult {
 export async function runExtraction(
   transcriptPath: string,
   opts: { cwd: string; sessionId?: string; dryRun?: boolean; minUserTurns?: number },
-  deps: ExtractionDeps = {}
+  deps: ExtractionDeps = {},
 ): Promise<ExtractionResult> {
   const llm = deps.llm ?? runLLM;
   const jsonl = fs.readFileSync(transcriptPath, "utf8");
@@ -203,13 +209,27 @@ export async function runExtraction(
 
   const minTurns = opts.minUserTurns ?? MIN_USER_TURNS;
   if (compressed.userTurns < minTurns) {
-    return { skipped: `only ${compressed.userTurns} user turns (<${minTurns})`, candidates: [], decisions: [] };
+    return {
+      skipped: `only ${compressed.userTurns} user turns (<${minTurns})`,
+      candidates: [],
+      decisions: [],
+    };
   }
 
   // 1. extract candidates
   const extractPrompt = loadPrompt("extract", { TRANSCRIPT: compressed.text, CWD: opts.cwd });
   const rawCandidates = parseJsonArray(await llm(extractPrompt));
+
+  // dogfood observations about the memory system itself go to the backlog, not the store
+  for (const raw of rawCandidates) {
+    const r = raw as { type?: string; summary?: string; detail?: string };
+    if (r?.type === "dogfood" && typeof r.summary === "string" && !opts.dryRun) {
+      fileDogfood({ source: "extract", title: r.summary, detail: r.detail, sessionId });
+    }
+  }
+
   const candidates = rawCandidates
+    .filter((c) => (c as { type?: string })?.type !== "dogfood")
     .map((c) => CandidateSchema.safeParse(c))
     .filter((r): r is { success: true; data: Candidate } => r.success)
     .map((r) => r.data)
@@ -224,26 +244,38 @@ export async function runExtraction(
   const entries = loadAll(opts.cwd);
   const index = new KeywordIndex(entries, deps.now);
   const matchIds = new Map<string, StoreEntry>();
-  for (const c of candidates) {
+  const candidateMatches = new Map<number, string[]>(); // per-candidate ids → `related` links
+  candidates.forEach((c, ci) => {
     const hits = index.search(`${c.summary} ${c.tags.join(" ")}`, { limit: 5, includeInactive: false });
+    const ids: string[] = [];
     for (const hit of hits) {
-      if (hit.score >= MATCH_THRESHOLD) matchIds.set(hit.entry.memory.id, hit.entry);
+      if (hit.score >= MATCH_THRESHOLD) {
+        matchIds.set(hit.entry.memory.id, hit.entry);
+        ids.push(hit.entry.memory.id);
+      }
     }
-  }
+    candidateMatches.set(ci, ids);
+  });
   const matches = [...matchIds.values()];
 
   // 3. reconcile (skip the LLM call when there is nothing to reconcile against)
   let decisions: Decision[];
   if (entries.length === 0 || matches.length === 0) {
     decisions = candidates.map((_, i) => ({
-      index: i, action: "ADD" as const, targetId: null, summary: null, detail: null, tags: null, importance: null,
+      index: i,
+      action: "ADD" as const,
+      targetId: null,
+      summary: null,
+      detail: null,
+      tags: null,
+      importance: null,
     }));
   } else {
     const reconcilePrompt = loadPrompt("reconcile", {
       MATCHES: matches
         .map(
           (e) =>
-            `- id=${e.memory.id} type=${e.memory.type} source=${e.memory.source} i${e.memory.importance} ×${e.memory.confirmations}: ${summaryOf(e.memory)}`
+            `- id=${e.memory.id} type=${e.memory.type} source=${e.memory.source} i${e.memory.importance} ×${e.memory.confirmations}: ${summaryOf(e.memory)}`,
         )
         .join("\n"),
       CANDIDATES: JSON.stringify(candidates, null, 2),
@@ -255,45 +287,89 @@ export async function runExtraction(
       .map((r) => r.data);
   }
 
-  // 4. apply
+  // 4. apply (each decision independently error-captured: one bad apply must not lose the rest)
   const results: (Decision & { applied?: string })[] = [];
   for (const decision of decisions) {
     const candidate = candidates[decision.index];
     if (!candidate) continue;
-    const applied = opts.dryRun
-      ? "dry-run"
-      : applyDecision(decision, candidate, matchIds, opts.cwd, sessionId);
+    let applied: string;
+    if (opts.dryRun) {
+      applied = "dry-run";
+    } else {
+      try {
+        applied = applyDecision(
+          decision,
+          candidate,
+          matchIds,
+          candidateMatches.get(decision.index) ?? [],
+          opts.cwd,
+          sessionId,
+        );
+      } catch (err) {
+        captureError("extract", `apply ${decision.action} "${candidate.summary.slice(0, 60)}"`, err);
+        applied = err instanceof GuardrailError ? `refused (${err.message})` : "error";
+      }
+    }
     results.push({ ...decision, applied });
   }
-  if (!opts.dryRun) rebuildAllIndexes(opts.cwd);
+  if (!opts.dryRun) {
+    rebuildAllIndexes(opts.cwd);
+    const warning = storeHealthWarning(activeCount(opts.cwd));
+    if (warning) fileDogfood({ source: "extract", title: warning, sessionId });
+  }
 
   return { candidates, decisions: results };
 }
 
+/**
+ * Apply one reconcile decision to the store. Enforces the invariants the LLM
+ * cannot be trusted with: inferred never supersedes explicit, missing targets
+ * degrade gracefully, content passes guardrails, and an ADD that is lexically
+ * a near-duplicate of an existing memory becomes a CONFIRM (the safety net
+ * for when the reconcile step misses an obvious match).
+ */
 function applyDecision(
   decision: Decision,
   candidate: Candidate,
   matchIds: Map<string, StoreEntry>,
+  relatedIds: string[],
   cwd: string,
-  sessionId: string
+  sessionId: string,
 ): string {
-  const target = decision.targetId ? matchIds.get(decision.targetId) : undefined;
+  let target = decision.targetId ? matchIds.get(decision.targetId) : undefined;
   let action = decision.action;
 
   // Machine guesses never silence what the user said — enforce in code, not just prompt.
-  if (action === "SUPERSEDE" && target && target.memory.source === "explicit" && candidate.source === "inferred") {
+  if (
+    action === "SUPERSEDE" &&
+    target &&
+    target.memory.source === "explicit" &&
+    candidate.source === "inferred"
+  ) {
     action = "CONTRADICT";
   }
   if (action !== "ADD" && action !== "NOOP" && !target) {
     action = action === "CONFIRM" || action === "UPDATE" || action === "SUPERSEDE" ? "ADD" : "NOOP";
   }
 
-  const summary = (decision.summary ?? candidate.summary).trim();
-  const detail = (decision.detail ?? candidate.detail).trim();
+  const clean = sanitizeContent(decision.summary ?? candidate.summary, decision.detail ?? candidate.detail);
+  auditRedactions(clean.redactions, "extract", sessionId);
+  const summary = clean.summary;
+  const detail = clean.detail;
   const tags = normalizeTags(decision.tags ?? candidate.tags);
   const importance = clampImportance(decision.importance ?? candidate.importance);
+
+  // dedup safety net: an ADD that near-duplicates an existing memory is really a CONFIRM
+  if (action === "ADD") {
+    const dup = findNearDuplicate({ summary, tags }, loadAll(cwd));
+    if (dup) {
+      action = "CONFIRM";
+      target = dup;
+    }
+  }
+
   const log = (act: string, id: string, sum: string, scope: Scope) =>
-    appendLog({ ts: new Date().toISOString(), sessionId, scope, action: act, id, summary: sum });
+    audit({ kind: "mutation", actor: "extract", action: act, sessionId, scope, id, summary: sum });
 
   switch (action) {
     case "NOOP":
@@ -306,7 +382,15 @@ function applyDecision(
         storeDir = globalStoreDir();
       }
       const memory = createMemory({
-        type: candidate.type, source: candidate.source, summary, detail, tags, importance, sourceSession: sessionId,
+        type: candidate.type,
+        source: candidate.source,
+        summary,
+        detail,
+        tags,
+        importance,
+        sourceSession: sessionId,
+        related: relatedIds.slice(0, 3),
+        validUntil: candidate.validUntil ?? null,
       });
       const entry = addMemory(storeDir, scope, memory, cwd);
       log("ADD", entry.memory.id, summary, scope);
@@ -402,6 +486,18 @@ export async function runExtractCli(args: string[]): Promise<void> {
       const c = result.candidates[d.index];
       console.log(`  ${d.action}${d.targetId ? ` → ${d.targetId}` : ""} :: ${c?.summary} [${d.applied}]`);
     }
+  } catch (err) {
+    captureError("extract", `extraction of ${path.basename(transcript)}`, err);
+    // Parse failures signal a prompt/model problem worth fixing — feed the dogfood backlog.
+    if (err instanceof Error && err.message.includes("JSON array")) {
+      fileDogfood({
+        source: "error",
+        title: "extraction LLM returned unparseable output — prompt may need hardening",
+        detail: err.message.slice(0, 300),
+        sessionId: values.session,
+      });
+    }
+    throw err;
   } finally {
     if (!values["dry-run"]) releaseLock();
   }

@@ -21,11 +21,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
+import { runExtraction } from "../../src/extract.js";
+import { runLLM } from "../../src/llm.js";
 import { createMemory } from "../../src/memory.js";
 import { KeywordIndex } from "../../src/recall.js";
 import { addMemory, globalStoreDir, loadAll } from "../../src/store.js";
-import { runExtraction } from "../../src/extract.js";
-import { runLLM } from "../../src/llm.js";
 
 interface LmeTurn {
   role: "user" | "assistant";
@@ -53,15 +53,24 @@ const { values } = parseArgs({
   },
 });
 if (!values.data) {
-  console.error("usage: pnpm tsx bench/longmemeval/run.ts --data <longmemeval_*.json> [--limit N] [--mode verbatim|extract]");
+  console.error(
+    "usage: pnpm tsx bench/longmemeval/run.ts --data <longmemeval_*.json> [--limit N] [--mode verbatim|extract]",
+  );
   process.exit(1);
 }
 
 const K = Number(values.k);
-const questions: LmeQuestion[] = JSON.parse(fs.readFileSync(values.data, "utf8")).slice(0, Number(values.limit));
+const questions: LmeQuestion[] = JSON.parse(fs.readFileSync(values.data, "utf8")).slice(
+  0,
+  Number(values.limit),
+);
 // Match the 8-char provenance ids the extraction pipeline stores; LME ids
 // share an "answer_" prefix that must go first or everything collides.
-const shortId = (s: string) => s.replace(/^answer_/, "").slice(0, 8).replace(/-+$/, "");
+const shortId = (s: string) =>
+  s
+    .replace(/^answer_/, "")
+    .slice(0, 8)
+    .replace(/-+$/, "");
 
 async function ingestVerbatim(q: LmeQuestion, cwd: string): Promise<void> {
   q.haystack_sessions.forEach((session, si) => {
@@ -91,8 +100,11 @@ async function ingestExtract(q: LmeQuestion, cwd: string): Promise<void> {
       .map((t) =>
         JSON.stringify({
           type: t.role,
-          message: { role: t.role, content: t.role === "user" ? t.content : [{ type: "text", text: t.content }] },
-        })
+          message: {
+            role: t.role,
+            content: t.role === "user" ? t.content : [{ type: "text", text: t.content }],
+          },
+        }),
       )
       .join("\n");
     const tmp = path.join(os.tmpdir(), `lme-${shortId(sessionId)}.jsonl`);
@@ -134,10 +146,10 @@ async function main(): Promise<void> {
         .map((h, i) => `${i + 1}. ${h.entry.memory.body.replace(/\n+/g, " ").slice(0, 800)}`)
         .join("\n");
       const reply = await runLLM(
-        `Answer the question using ONLY these retrieved memory snippets. If they don't contain the answer, say "unknown".\n\nMemories:\n${context}\n\nQuestion (asked ${q.question_date ?? "later"}): ${q.question}\n\nShort answer:`
+        `Answer the question using ONLY these retrieved memory snippets. If they don't contain the answer, say "unknown".\n\nMemories:\n${context}\n\nQuestion (asked ${q.question_date ?? "later"}): ${q.question}\n\nShort answer:`,
       );
       const judge = await runLLM(
-        `Gold answer: ${q.answer}\nModel answer: ${reply.trim().slice(0, 500)}\n\nDoes the model answer convey the same essential information as the gold answer? Reply with exactly YES or NO.`
+        `Gold answer: ${q.answer}\nModel answer: ${reply.trim().slice(0, 500)}\n\nDoes the model answer convey the same essential information as the gold answer? Reply with exactly YES or NO.`,
       );
       answered += 1;
       if (/^\s*YES/i.test(judge)) {
@@ -149,7 +161,7 @@ async function main(): Promise<void> {
     }
 
     console.log(
-      `[${qi + 1}/${questions.length}] ${q.question_id} (${q.question_type}) retrieval=${hitEvidence ? "hit" : "miss"} qa=${verdict}`
+      `[${qi + 1}/${questions.length}] ${q.question_id} (${q.question_type}) retrieval=${hitEvidence ? "hit" : "miss"} qa=${verdict}`,
     );
     fs.rmSync(scratch, { recursive: true, force: true });
   }
@@ -157,7 +169,9 @@ async function main(): Promise<void> {
   const n = questions.length;
   console.log(`\nmode=${values.mode} k=${K} n=${n}`);
   console.log(`Recall@${K}:   ${retrievalHits}/${n} (${Math.round((retrievalHits / n) * 100)}%)`);
-  console.log(`QA accuracy: ${correct}/${answered} (${answered ? Math.round((correct / answered) * 100) : 0}% of judged)`);
+  console.log(
+    `QA accuracy: ${correct}/${answered} (${answered ? Math.round((correct / answered) * 100) : 0}% of judged)`,
+  );
 }
 
 main().catch((err) => {

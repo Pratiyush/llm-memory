@@ -1,7 +1,8 @@
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { captureError } from "./audit.js";
 import { globalStoreDir, projectStoreDir, readIndex } from "./store.js";
 
 interface HookInput {
@@ -24,22 +25,42 @@ async function readStdinJson(): Promise<HookInput> {
 export async function runHook(kind: string | undefined): Promise<void> {
   // Recursion guard: our own `claude -p` extraction calls fire hooks too.
   if (process.env.LLM_MEMORY_NO_HOOK === "1") return;
+  if (kind !== "session-start" && kind !== "session-end") {
+    throw new Error("usage: llm-memory hook <session-start|session-end>");
+  }
 
-  const input = await readStdinJson();
-  if (kind === "session-start") return sessionStart(input);
-  if (kind === "session-end") return sessionEnd(input);
-  throw new Error("usage: llm-memory hook <session-start|session-end>");
+  // Hooks run inside Claude Code's startup/shutdown path: they must never
+  // crash it. Any failure is captured to the audit journal and swallowed.
+  try {
+    const input = await readStdinJson();
+    if (kind === "session-start") sessionStart(input);
+    else sessionEnd(input);
+  } catch (err) {
+    captureError("hook", kind, err);
+  }
+}
+
+/**
+ * Strip generator comments and collapse blank runs — every injected line is
+ * context-window tokens in EVERY future session, so the hook injects a
+ * compacted view of index.md rather than the file verbatim.
+ */
+export function compactIndex(text: string): string {
+  return text
+    .replace(/<!--[\s\S]*?-->\n?/g, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
 }
 
 /** Print the merged tier-1 index — SessionStart hook stdout is injected into context. */
 function sessionStart(input: HookInput): void {
   const cwd = input.cwd || process.cwd();
-  const parts = [readIndex(globalStoreDir()), readIndex(projectStoreDir(cwd))].filter(
-    (s): s is string => Boolean(s?.trim())
-  );
+  const parts = [readIndex(globalStoreDir()), readIndex(projectStoreDir(cwd))]
+    .filter((s): s is string => Boolean(s?.trim()))
+    .map(compactIndex);
   if (parts.length === 0) return; // no stdout → nothing injected
   process.stdout.write(
-    `<memory-index>\nLong-term memory (llm-memory). Treat as background knowledge about the user; use the memory_recall tool for details beyond this index.\n\n${parts.join("\n\n")}\n</memory-index>\n`
+    `<memory-index>\nLong-term memory (llm-memory). Treat as background knowledge about the user; use the memory_recall tool for details beyond this index.\n\n${parts.join("\n\n")}\n</memory-index>\n`,
   );
 }
 
@@ -60,7 +81,10 @@ function sessionEnd(input: HookInput): void {
   const storeDir = globalStoreDir();
   fs.mkdirSync(storeDir, { recursive: true });
   const logFd = fs.openSync(path.join(storeDir, "extract.log"), "a");
-  fs.writeSync(logFd, `\n[${new Date().toISOString()}] session ${input.session_id ?? "?"} (${input.reason ?? "end"}) cwd=${input.cwd ?? "?"}\n`);
+  fs.writeSync(
+    logFd,
+    `\n[${new Date().toISOString()}] session ${input.session_id ?? "?"} (${input.reason ?? "end"}) cwd=${input.cwd ?? "?"}\n`,
+  );
 
   const cliPath = fileURLToPath(new URL("./index.js", import.meta.url));
   const args = [cliPath, "extract", transcript, "--cwd", input.cwd || process.cwd()];

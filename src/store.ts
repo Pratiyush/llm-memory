@@ -1,14 +1,14 @@
 import fs from "node:fs";
-import path from "node:path";
 import os from "node:os";
+import path from "node:path";
 import {
-  Memory,
-  MemoryType,
-  MEMORY_TYPES,
-  Scope,
   isIndexEligible,
+  MEMORY_TYPES,
+  type Memory,
+  type MemoryType,
   parseMemory,
   recencyFactor,
+  type Scope,
   serializeMemory,
   summaryOf,
 } from "./memory.js";
@@ -31,37 +31,46 @@ const DEFAULT_CONFIG: StoreConfig = {
   indexBudgetLines: 200,
 };
 
+/** The global store (~/.llm-memory), overridable via LLM_MEMORY_HOME for tests. */
 export function globalStoreDir(): string {
   return process.env.LLM_MEMORY_HOME || path.join(os.homedir(), ".llm-memory");
 }
 
 /**
  * Resolve the project store for a cwd: nearest ancestor with an existing
- * .llm-memory/, else the git root, else the cwd itself. Returns null when the
- * resolved path would collide with the global store (e.g. cwd is $HOME).
+ * .llm-memory/, else the git root, else the cwd itself. The global store
+ * (default ~/.llm-memory AND any LLM_MEMORY_HOME override) is never a
+ * project store: the walk-up must not latch onto it when cwd is under $HOME,
+ * and the resolved path must not collide with it. Returns null on collision.
  */
 export function projectStoreDir(cwd: string): string | null {
   const global = path.resolve(globalStoreDir());
+  const defaultGlobal = path.resolve(path.join(os.homedir(), ".llm-memory"));
   let existing: string | null = null;
   let gitRoot: string | null = null;
   let dir = path.resolve(cwd);
   while (true) {
-    if (!existing && fs.existsSync(path.join(dir, ".llm-memory"))) existing = dir;
+    const candidate = path.resolve(path.join(dir, ".llm-memory"));
+    if (!existing && candidate !== global && candidate !== defaultGlobal && fs.existsSync(candidate)) {
+      existing = dir;
+    }
     if (!gitRoot && fs.existsSync(path.join(dir, ".git"))) gitRoot = dir;
     const parent = path.dirname(dir);
     if (parent === dir) break;
     dir = parent;
   }
   const root = existing ?? gitRoot ?? path.resolve(cwd);
-  const store = path.join(root, ".llm-memory");
-  if (path.resolve(store) === global) return null;
+  const store = path.resolve(path.join(root, ".llm-memory"));
+  if (store === global || store === defaultGlobal) return null;
   return store;
 }
 
+/** Store directory for a scope; null when the project store cannot be resolved. */
 export function storeDirFor(scope: Scope, cwd: string): string | null {
   return scope === "global" ? globalStoreDir() : projectStoreDir(cwd);
 }
 
+/** Read ~/.llm-memory/config.json merged over defaults; missing/corrupt → defaults. */
 export function loadConfig(): StoreConfig {
   const file = path.join(globalStoreDir(), "config.json");
   try {
@@ -76,6 +85,7 @@ function memoriesDir(storeDir: string): string {
   return path.join(storeDir, "memories");
 }
 
+/** Load every memory in one store; unparseable files are skipped with a warning. */
 export function listMemories(storeDir: string, scope: Scope): StoreEntry[] {
   const entries: StoreEntry[] = [];
   for (const type of MEMORY_TYPES) {
@@ -100,6 +110,7 @@ export function listMemories(storeDir: string, scope: Scope): StoreEntry[] {
   return entries;
 }
 
+/** Load both tiers: all global memories plus the project store for this cwd. */
 export function loadAll(cwd: string): StoreEntry[] {
   const entries = listMemories(globalStoreDir(), "global");
   const project = projectStoreDir(cwd);
@@ -107,6 +118,7 @@ export function loadAll(cwd: string): StoreEntry[] {
   return entries;
 }
 
+/** Find one memory by id across both stores. */
 export function getMemory(cwd: string, id: string): StoreEntry | undefined {
   return loadAll(cwd).find((e) => e.memory.id === id);
 }
@@ -168,7 +180,7 @@ export function rebuildIndex(storeDir: string, scope: Scope, budgetLines?: numbe
     .sort(
       (a, b) =>
         b.memory.importance * recencyFactor(b.memory, now) -
-        a.memory.importance * recencyFactor(a.memory, now)
+        a.memory.importance * recencyFactor(a.memory, now),
     );
 
   const kept = eligible.slice(0, Math.max(1, budget - 12)); // leave room for headings
@@ -184,7 +196,8 @@ export function rebuildIndex(storeDir: string, scope: Scope, budgetLines?: numbe
     if (group.length === 0) continue;
     lines.push(`## ${TYPE_HEADINGS[type]}`);
     for (const { memory } of group) {
-      lines.push(`- [${memory.id}] ${summaryOf(memory)} (i${memory.importance} ×${memory.confirmations})`);
+      // [[wikilink]] ids: clickable when the store is opened as an Obsidian vault
+      lines.push(`- [[${memory.id}]] ${summaryOf(memory)} (i${memory.importance} ×${memory.confirmations})`);
     }
     lines.push("");
   }
@@ -196,6 +209,7 @@ export function rebuildIndex(storeDir: string, scope: Scope, budgetLines?: numbe
   return text;
 }
 
+/** Read a store's generated index.md, or null when absent. */
 export function readIndex(storeDir: string | null): string | null {
   if (!storeDir) return null;
   try {
@@ -205,6 +219,7 @@ export function readIndex(storeDir: string | null): string | null {
   }
 }
 
+/** Regenerate index.md for every store that has memories (derived data, cheap). */
 export function rebuildAllIndexes(cwd: string): void {
   const budget = loadConfig().indexBudgetLines;
   if (fs.existsSync(memoriesDir(globalStoreDir()))) {
@@ -216,31 +231,7 @@ export function rebuildAllIndexes(cwd: string): void {
   }
 }
 
-export interface LogEntry {
-  ts: string;
-  sessionId?: string;
-  scope: Scope;
-  action: string;
-  id: string;
-  summary: string;
-}
-
-export function appendLog(entry: LogEntry): void {
-  const dir = globalStoreDir();
-  fs.mkdirSync(dir, { recursive: true });
-  fs.appendFileSync(path.join(dir, "log.jsonl"), JSON.stringify(entry) + "\n");
-}
-
-export function readLog(limit = 50): LogEntry[] {
-  try {
-    const raw = fs.readFileSync(path.join(globalStoreDir(), "log.jsonl"), "utf8");
-    return raw
-      .trim()
-      .split("\n")
-      .filter(Boolean)
-      .slice(-limit)
-      .map((l) => JSON.parse(l) as LogEntry);
-  } catch {
-    return [];
-  }
+/** Count of active (non-superseded, non-invalidated) memories across both stores. */
+export function activeCount(cwd: string): number {
+  return loadAll(cwd).filter((e) => e.memory.supersededBy === null && e.memory.invalidatedAt === null).length;
 }

@@ -1,8 +1,8 @@
-import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { beforeEach, test } from "node:test";
 import { createMemory } from "../src/memory.js";
 import { saveExplicit } from "../src/ops.js";
 import {
@@ -50,7 +50,11 @@ test("project store resolves via .git and never collides with global", () => {
 
 test("index rebuild applies promotion gating and budget", () => {
   const store = globalStoreDir();
-  const explicitPref = createMemory({ type: "preference", source: "explicit", summary: "Explicit preference." });
+  const explicitPref = createMemory({
+    type: "preference",
+    source: "explicit",
+    summary: "Explicit preference.",
+  });
   const inferredLesson1 = createMemory({ type: "lesson", source: "inferred", summary: "Lesson seen once." });
   const inferredLesson2 = createMemory({ type: "lesson", source: "inferred", summary: "Lesson seen twice." });
   inferredLesson2.confirmations = 2;
@@ -75,12 +79,17 @@ test("index rebuild applies promotion gating and budget", () => {
 test("saveExplicit reinforces near-duplicates instead of duplicating", () => {
   const first = saveExplicit(
     { type: "preference", scope: "global", summary: "Pratiyush prefers pnpm over npm.", tags: ["tooling"] },
-    project
+    project,
   );
   assert.equal(first.action, "added");
   const second = saveExplicit(
-    { type: "preference", scope: "global", summary: "Prefers pnpm, not npm, for installs.", tags: ["tooling"] },
-    project
+    {
+      type: "preference",
+      scope: "global",
+      summary: "Prefers pnpm, not npm, for installs.",
+      tags: ["tooling"],
+    },
+    project,
   );
   assert.equal(second.action, "confirmed");
   assert.equal(second.entry.memory.confirmations, 2);

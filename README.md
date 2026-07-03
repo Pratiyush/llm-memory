@@ -2,39 +2,50 @@
 
 A personal, self-learning memory system for LLM agents. It learns your preferences, best practices, and lessons from every Claude Code session — automatically — and surfaces them in future sessions.
 
-Markdown files are the database. No vector store, no graph, no server infrastructure. One LLM pass at write time, zero LLM calls at read time.
+Markdown files are the database (Obsidian-compatible). No vector store, no graph, no server infrastructure. One LLM pass at write time, zero LLM calls at read time.
 
 ```
 session ends ──SessionEnd hook──▶ extract (2 LLM calls) ──▶ memories/*.md + index.md
 session starts ──SessionStart hook──▶ <memory-index> injected into context
-mid-session ──MCP tools──▶ memory_recall / memory_save / memory_feedback / memory_index
+mid-session ──MCP tools──▶ memory_recall / memory_save / memory_feedback / memory_dogfood / memory_index
 ```
 
 ## How it learns
 
-1. **Capture** — when a session ends, a detached background process compresses the transcript and asks an LLM (`claude -p`, already authenticated) to extract at most 7 durable candidates: `preference | lesson | fact | procedure`, each marked `explicit` (you said it) or `inferred` (demonstrated), scoped `global` or `project`, with importance 1–10.
-2. **Reconcile** — each candidate is matched against existing memories (keyword scoring) and a second LLM call decides per candidate: `ADD | CONFIRM | UPDATE | SUPERSEDE | CONTRADICT | NOOP`. Re-observations reinforce (`confirmations` counter) instead of duplicating. Contradicted facts are superseded — never deleted — keeping full history (`supersededBy`, `invalidatedAt`).
+1. **Capture** — when a session ends, a detached background process compresses the transcript and asks an LLM (`claude -p`, already authenticated) to extract at most 7 durable candidates: `preference | lesson | fact | procedure`, each marked `explicit` (you said it) or `inferred` (demonstrated), scoped `global` or `project`, with importance 1–10 and an optional `validUntil` expiry for time-bound facts.
+2. **Reconcile** — each candidate is matched against existing memories (keyword scoring) and a second LLM call decides per candidate: `ADD | CONFIRM | UPDATE | SUPERSEDE | CONTRADICT | NOOP`. Re-observations reinforce (`confirmations` counter) instead of duplicating; a lexical near-duplicate check (Jaccard + containment) converts stray ADDs to CONFIRMs even when the LLM misses the match. Contradicted facts are superseded — never deleted — keeping full history.
 3. **Promote** — the always-injected `index.md` is budgeted (~200 lines) and gated: explicit memories index immediately; inferred facts/preferences after 1 observation; **inferred lessons/procedures only after 2 confirmations across different sessions**. One weird session can't pollute your guidelines.
-4. **Forget** — inferred memories unconfirmed for 90 days decay out of the index (files stay); `llm-memory prune` archives superseded/decayed files. Nothing is silently deleted. Machine guesses can never supersede something you explicitly said — enforced in code, not just prompts.
+4. **Forget** — expired (`validUntil`) and unconfirmed-for-90-days inferred memories drop out of the index; `llm-memory prune` archives them; `llm-memory consolidate` additionally merges near-duplicate pairs. Nothing is silently deleted.
+5. **Improve itself** — the **dogfood loop**: when the extraction LLM, an agent (via `memory_dogfood`), or the error-capture layer notices the memory system misbehaving, it files an entry to `~/.llm-memory/dogfood.jsonl`. That file is this project's backlog: `llm-memory dogfood`.
 
-## Storage
+## Guardrails
 
-Two tiers, both plain markdown you can read, edit, and git-version:
+- **Secrets are never stored — by design.** Memory files are plaintext that gets injected into every future session's context; a `.secrets` store would be a credential honeypot readable via prompt injection. Instead, every write passes secret **detection & redaction** (AWS/GitHub/Anthropic/Slack/Google/npm keys, JWTs, PEM blocks, `password=`-style assignments, credentials in URLs → `[REDACTED:kind]`). A memory that is *mostly* secret is refused outright. Real credentials belong in the OS keychain or env vars.
+- **Machine guesses never silence the user**: an inferred candidate can never SUPERSEDE an explicit memory (enforced in code, not just prompts); explicit memories are never auto-invalidated, only flagged for `review`.
+- **Prompt-injection hardening**: transcripts and candidate texts are declared untrusted data in both prompts; the recursion guard (`LLM_MEMORY_NO_HOOK=1`) keeps our own `claude -p` calls from re-triggering hooks; a lock file serializes extractions.
+- **Size limits**: summary ≤200 chars, body ≤4KB, ≤8 tags; >500 active memories files a store-health dogfood warning.
+- **Never crash the host**: hooks swallow + audit their own failures; every MCP handler returns readable `isError` text instead of dying.
 
-- **Global** `~/.llm-memory/` — true of you everywhere (preferences, universal lessons)
-- **Project** `<repo>/.llm-memory/` — conventions and lessons of one codebase
+## Audit trail
+
+Every mutation (ADD/CONFIRM/UPDATE/SUPERSEDE/CONTRADICT/DROP/PROMOTE/MERGE/ARCHIVE/REDACT), every error, and every dogfood filing is journaled to `~/.llm-memory/audit.jsonl` with timestamp + actor (`mcp | cli | extract | hook | system`). `llm-memory review` shows recent mutations, flagged contradictions, and recent errors; `llm-memory stats` aggregates 30-day activity.
+
+## Storage (an Obsidian vault, if you want it)
+
+Two tiers, both plain markdown — open `~/.llm-memory/` as an Obsidian vault and the `[[wikilinks]]` (index entries, `related`, supersede footers) light up the graph view:
+
+- **Global** `~/.llm-memory/` — true of you everywhere
+- **Project** `<repo>/.llm-memory/` — conventions of one codebase
 
 ```
 <store>/
-├── index.md                 # generated, budgeted, always injected at session start
-├── memories/
-│   ├── preference/uses-pnpm-not-npm.md
-│   ├── lesson/…  fact/…  procedure/…
-├── log.jsonl                # journal of every extraction decision (global only)
-└── archive/                 # pruned files
+├── index.md            # generated, budgeted, injected at session start (compacted)
+├── memories/{preference,lesson,fact,procedure}/<slug>.md
+├── audit.jsonl         # journal of every mutation/error (global only)
+├── dogfood.jsonl       # the system's backlog about itself (global only)
+├── extract.log         # background extraction output (global only)
+└── archive/            # pruned files
 ```
-
-Each memory is one file:
 
 ```markdown
 ---
@@ -48,12 +59,16 @@ created: 2026-07-03
 lastConfirmed: 2026-07-03
 supersededBy: null          # supersede-don't-delete
 invalidatedAt: null
+validUntil: null            # optional TTL for time-bound facts
 tags: [tooling, package-manager]
+related: [old-npm-preference]   # [[wikilinks]] in the body for the graph
 sourceSessions: [b1ee34cb]  # provenance
 ---
 Pratiyush prefers pnpm over npm for all TypeScript projects.
 
 Evidence: corrected `npm install` → `pnpm add` twice.
+
+Related: [[old-npm-preference]]
 ```
 
 ## Install
@@ -72,30 +87,43 @@ llm-memory serve                    # MCP server on stdio (what Claude Code laun
 llm-memory list [--all]             # list memories
 llm-memory save <text> --type t     # explicit save from the shell
 llm-memory index                    # print the tier-1 index
-llm-memory extract <t.jsonl> [--dry-run]   # run extraction on a transcript
-llm-memory review [drop|promote <id>]      # audit recent decisions, resolve flags
-llm-memory prune [--dry-run]        # archive superseded/decayed memories
+llm-memory extract <t.jsonl> [--dry-run]      # run extraction on a transcript
+llm-memory review [drop|promote <id>]         # audit decisions, resolve flags
+llm-memory prune [--dry-run]        # archive superseded/expired/decayed
+llm-memory consolidate [--dry-run]  # merge near-duplicates, then prune
+llm-memory stats                    # store health at a glance
+llm-memory dogfood [add|done|--all] # the self-improvement backlog
 llm-memory install                  # wire hooks + MCP registration
 ```
 
+MCP tools: `memory_recall` (keyword + temporal: `since`/`before`, empty query = "what did I learn last week"), `memory_save` (guardrailed, near-dup-aware, optional `validUntil`), `memory_feedback` (confirm/contradict/supersede), `memory_dogfood` (file system feedback), `memory_index`.
+
 Config (optional): `~/.llm-memory/config.json` — `{ "model": "claude-opus-4-8", "llm": "cli" | "sdk", "indexBudgetLines": 200 }`. The `sdk` backend uses `@anthropic-ai/sdk` + `ANTHROPIC_API_KEY` instead of the `claude` CLI.
+
+## Quality
+
+- **78 tests** (`pnpm test`): unit tests with good/bad/malicious data (garbage frontmatter, malformed LLM output, secret-laden candidates, adversarial SUPERSEDE attempts) plus **true integration tests** that spawn the real CLI, the real MCP server over stdio JSON-RPC, and the real hooks as child processes. ~93% line coverage (`pnpm test:coverage`); the uncovered remainder is the live `claude -p` spawn path, verified manually.
+- **Biome** lint + format (`pnpm check` = lint + typecheck + tests).
+- No LLM call can crash a session: all extraction happens detached, all handlers are error-captured.
 
 ## Design notes & references
 
-Built from a survey of [Awesome-AI-Memory](https://github.com/IAAR-Shanghai/Awesome-AI-Memory) (~508 papers) and open-source systems. Key ideas borrowed:
+Built from a survey of [Awesome-AI-Memory](https://github.com/IAAR-Shanghai/Awesome-AI-Memory) (~508 papers), the GitHub [long-term-memory](https://github.com/topics/long-term-memory) / [memory-systems](https://github.com/topics/memory-systems) / [llm-memory](https://github.com/topics/llm-memory) topics, and a 78-system × 79-feature comparison matrix ([carsteneu/ai-memory-comparison](https://github.com/carsteneu/ai-memory-comparison)). This system has the four rarest lifecycle features in that matrix — supersede chains (38/78 systems), contradiction detection (22/78), decay (28/78), auto-extraction (54/78) — plus temporal recall, TTL, consolidation, and stats adopted from the gap analysis.
 
 | Idea | Source |
 |---|---|
 | Tiny always-in-context index + lazy detail files | MemGPT/Letta ([2310.08560](https://arxiv.org/abs/2310.08560)) |
 | ADD/UPDATE/SUPERSEDE/NOOP reconcile-on-write | Mem0 ([2504.19413](https://arxiv.org/abs/2504.19413)) |
-| Temporal invalidation, never delete | Zep/Graphiti ([2501.13956](https://arxiv.org/abs/2501.13956)) |
+| Temporal invalidation, never delete + TTL | Zep/Graphiti ([2501.13956](https://arxiv.org/abs/2501.13956)) |
 | Typed memories with per-type policy | MIRIX ([2507.07957](https://arxiv.org/abs/2507.07957)) |
 | Confirmation-gated rule promotion | ExpeL ([2308.10144](https://arxiv.org/abs/2308.10144)) |
 | Importance × recency ranking | Generative Agents ([2304.03442](https://arxiv.org/abs/2304.03442)) |
 | Lessons from failures as first-class memories | Reflexion ([2303.11366](https://arxiv.org/abs/2303.11366)) |
+| Consolidation with dry-run | MIRIX auto-dream, EverOS reflection |
+| Temporal recall (`since`/`before`) | claude-mem, Basic Memory, Zep |
 
-Deliberate non-features: no embeddings/vector DB (keyword recall hits ~98% R@5 on LongMemEval at personal scale), no knowledge graph, no mid-session self-editing agent, no approval queue. The read path (`recall.ts`) hides behind a `SearchIndex` interface so SQLite FTS5 can slot in later if keyword recall ever falls short.
+Deliberate non-features (evaluated, rejected for a single user): embeddings/vector DBs (keyword recall hits ~98% R@5 on LongMemEval at personal scale — FTS5 can still slot in behind the `SearchIndex` interface), knowledge graphs/entity resolution, mid-session self-editing agents, approval queues, secret storage, working-memory tiers (the context window is the working memory), multi-agent sharing (MCP already exposes the store to any client), tag hierarchies, web dashboards (Obsidian + CLI is the dashboard). Deferred ideas live in the dogfood backlog (`llm-memory dogfood`).
 
 ## Benchmarks
 
-See `bench/` — LongMemEval harness, PREFEVAL notes, and a personal regression eval. Results in `bench/RESULTS.md`.
+See `bench/` — LongMemEval harness (verbatim + full-pipeline modes), PREFEVAL protocol, and a personal regression eval. Results in `bench/RESULTS.md`: first run scored **Recall@5 100%, QA 80%** on a LongMemEval temporal-reasoning slice (the category where embedding-based systems do worst).

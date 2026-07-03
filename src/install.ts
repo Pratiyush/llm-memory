@@ -1,7 +1,7 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 interface HookCommand {
@@ -44,8 +44,11 @@ export async function runInstall(): Promise<void> {
 
   let changed = false;
   for (const [event, hook] of wanted) {
-    const entries = (hooks[event] ??= []);
-    const present = entries.some((e) => e.hooks?.some((h) => h.command?.includes("llm-memory") || h.command === hook.command));
+    hooks[event] ??= [];
+    const entries = hooks[event];
+    const present = entries.some((e) =>
+      e.hooks?.some((h) => h.command?.includes("llm-memory") || h.command === hook.command),
+    );
     if (present) {
       console.log(`${event} hook already present — skipping.`);
       continue;
@@ -67,9 +70,13 @@ export async function runInstall(): Promise<void> {
     console.log("MCP server llm-memory already registered — skipping.");
   } catch {
     try {
-      execFileSync("claude", ["mcp", "add", "--scope", "user", "llm-memory", "--", "node", distIndex, "serve"], {
-        stdio: "inherit",
-      });
+      execFileSync(
+        "claude",
+        ["mcp", "add", "--scope", "user", "llm-memory", "--", "node", distIndex, "serve"],
+        {
+          stdio: "inherit",
+        },
+      );
       console.log("Registered MCP server llm-memory (user scope).");
     } catch (err) {
       console.log(`Could not register MCP server automatically (${err}). Run manually:`);

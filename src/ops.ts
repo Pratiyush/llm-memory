@@ -1,27 +1,17 @@
+import { type AuditActor, audit } from "./audit.js";
+import { sanitizeContent } from "./guardrails.js";
 import {
-  Memory,
-  NewMemoryInput,
-  Scope,
   clampImportance,
   createMemory,
+  type NewMemoryInput,
   normalizeTags,
   recordSession,
+  type Scope,
   summaryOf,
   today,
 } from "./memory.js";
-import { KeywordIndex } from "./recall.js";
-import {
-  StoreEntry,
-  addMemory,
-  appendLog,
-  loadAll,
-  rebuildAllIndexes,
-  saveEntry,
-  storeDirFor,
-} from "./store.js";
-
-/** Score above which an explicit save is treated as re-stating an existing memory. */
-const DUPLICATE_THRESHOLD = 4;
+import { findNearDuplicate } from "./recall.js";
+import { addMemory, loadAll, rebuildAllIndexes, type StoreEntry, saveEntry, storeDirFor } from "./store.js";
 
 export interface SaveResult {
   action: "added" | "confirmed";
@@ -29,34 +19,43 @@ export interface SaveResult {
 }
 
 /**
- * Explicit write path ("remember this"). If an active memory of the same type
- * already matches strongly, reinforce it instead of duplicating.
+ * Explicit write path ("remember this"). Content passes the guardrails
+ * (secret redaction + size limits — throws GuardrailError on refusal), then
+ * a near-duplicate check: re-stating an existing memory reinforces it
+ * instead of duplicating.
  */
 export function saveExplicit(
   input: Omit<NewMemoryInput, "source"> & { scope: Scope; source?: NewMemoryInput["source"] },
   cwd: string,
-  sessionId?: string
+  sessionId?: string,
+  actor: AuditActor = "cli",
 ): SaveResult {
-  const entries = loadAll(cwd);
-  const index = new KeywordIndex(entries);
-  const query = `${input.summary} ${(input.tags ?? []).join(" ")}`;
-  const top = index.search(query, { type: input.type, limit: 1 })[0];
+  const clean = sanitizeContent(input.summary, input.detail);
+  auditRedactions(clean.redactions, actor, sessionId);
 
-  if (top && top.score >= DUPLICATE_THRESHOLD) {
-    const result = confirmEntry(top.entry, cwd, {
+  const entries = loadAll(cwd);
+  const dup = findNearDuplicate({ summary: clean.summary, tags: input.tags, type: input.type }, entries);
+  if (dup) {
+    const result = confirmEntry(dup, cwd, {
       sessionId,
       tags: input.tags,
       importance: input.importance,
     });
-    logAndReindex("CONFIRM", result, cwd, sessionId);
+    logAndReindex("CONFIRM", result, cwd, sessionId, actor);
     return { action: "confirmed", entry: result };
   }
 
   const storeDir = storeDirFor(input.scope, cwd);
   if (!storeDir) throw new Error(`cannot resolve ${input.scope} store from ${cwd}`);
-  const memory = createMemory({ ...input, source: input.source ?? "explicit", sourceSession: sessionId });
+  const memory = createMemory({
+    ...input,
+    summary: clean.summary,
+    detail: clean.detail,
+    source: input.source ?? "explicit",
+    sourceSession: sessionId,
+  });
   const entry = addMemory(storeDir, input.scope, memory, cwd);
-  logAndReindex("ADD", entry, cwd, sessionId);
+  logAndReindex("ADD", entry, cwd, sessionId, actor);
   return { action: "added", entry };
 }
 
@@ -67,7 +66,7 @@ export interface ConfirmExtras {
 }
 
 /** Reinforce an existing memory: counter, recency, provenance, tag/importance merge. */
-export function confirmEntry(entry: StoreEntry, cwd: string, extras: ConfirmExtras = {}): StoreEntry {
+export function confirmEntry(entry: StoreEntry, _cwd: string, extras: ConfirmExtras = {}): StoreEntry {
   const m = entry.memory;
   m.confirmations += 1;
   m.lastConfirmed = today();
@@ -83,7 +82,7 @@ export function confirmEntry(entry: StoreEntry, cwd: string, extras: ConfirmExtr
  * contradictions; explicit memories are only ever flagged (a machine guess
  * must not silence something the user said — surface it in `review` instead).
  */
-export function contradictEntry(entry: StoreEntry, cwd: string, sessionId?: string): StoreEntry {
+export function contradictEntry(entry: StoreEntry, _cwd: string, sessionId?: string): StoreEntry {
   const m = entry.memory;
   m.contradictions += 1;
   recordSession(m, sessionId);
@@ -101,40 +100,67 @@ export interface SupersedeInput {
   importance?: number;
 }
 
-/** Replace a memory with a newer truth; the old file stays, linked and inactive. */
+/**
+ * Replace a memory with a newer truth. The old file stays on disk, inactive,
+ * with a machine-readable `supersededBy` pointer and a human-readable
+ * "Superseded by [[wikilink]]" footer for the Obsidian graph.
+ */
 export function supersedeEntry(
   entry: StoreEntry,
   replacement: SupersedeInput,
   cwd: string,
-  sessionId?: string
+  sessionId?: string,
 ): StoreEntry {
   const old = entry.memory;
+  const clean = sanitizeContent(replacement.summary, replacement.detail);
   const memory = createMemory({
     type: old.type,
     source: old.source,
-    summary: replacement.summary,
-    detail: replacement.detail,
+    summary: clean.summary,
+    detail: clean.detail,
     tags: replacement.tags ?? old.tags,
     importance: replacement.importance ?? old.importance,
     sourceSession: sessionId,
+    related: [old.id],
   });
   const storeDir = storeDirFor(entry.scope, cwd);
   if (!storeDir) throw new Error(`cannot resolve ${entry.scope} store from ${cwd}`);
   const created = addMemory(storeDir, entry.scope, memory, cwd);
   old.supersededBy = created.memory.id;
   old.invalidatedAt = today();
+  old.body += `\n\nSuperseded by [[${created.memory.id}]].`;
   saveEntry(entry);
   return created;
 }
 
-export function logAndReindex(action: string, entry: StoreEntry, cwd: string, sessionId?: string): void {
-  appendLog({
-    ts: new Date().toISOString(),
+/** Journal a mutation to the audit log and rebuild the derived indexes. */
+export function logAndReindex(
+  action: string,
+  entry: StoreEntry,
+  cwd: string,
+  sessionId?: string,
+  actor: AuditActor = "cli",
+): void {
+  audit({
+    kind: "mutation",
+    actor,
+    action,
     sessionId,
     scope: entry.scope,
-    action,
     id: entry.memory.id,
     summary: summaryOf(entry.memory),
   });
   rebuildAllIndexes(cwd);
+}
+
+/** Record that secrets were redacted on the way in (kind=guardrail). */
+export function auditRedactions(redactions: string[], actor: AuditActor, sessionId?: string): void {
+  if (redactions.length === 0) return;
+  audit({
+    kind: "guardrail",
+    actor,
+    action: "REDACT",
+    sessionId,
+    detail: redactions,
+  });
 }

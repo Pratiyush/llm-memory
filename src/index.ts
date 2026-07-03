@@ -10,8 +10,11 @@ Usage:
   llm-memory index [--rebuild]         Print the tier-1 index
   llm-memory extract <transcript.jsonl> [--cwd dir] [--session id] [--dry-run]
   llm-memory hook <session-end|session-start>   (reads hook JSON on stdin)
-  llm-memory review [drop|promote <id>]         Review recent extraction decisions
-  llm-memory prune [--dry-run]         Archive superseded/decayed memories
+  llm-memory review [drop|promote <id>]         Review recent decisions + flags
+  llm-memory prune [--dry-run]         Archive superseded/expired/decayed memories
+  llm-memory consolidate [--dry-run]   Merge near-duplicates, then prune
+  llm-memory stats                     Store health at a glance
+  llm-memory dogfood [add <t>|done <n>|--all]   Self-improvement backlog
   llm-memory install                   Wire Claude Code hooks + print MCP registration
 `;
 
@@ -40,7 +43,7 @@ async function main(): Promise<void> {
       for (const { memory, scope } of entries) {
         const flag = isActive(memory) ? " " : "✗";
         console.log(
-          `${flag} [${memory.id}] (${scope} ${memory.type} ${memory.source} i${memory.importance} ×${memory.confirmations}) ${summaryOf(memory)}`
+          `${flag} [${memory.id}] (${scope} ${memory.type} ${memory.source} i${memory.importance} ×${memory.confirmations}) ${summaryOf(memory)}`,
         );
       }
       if (entries.length === 0) console.log("No memories yet.");
@@ -75,12 +78,12 @@ async function main(): Promise<void> {
           importance: Number(values.importance) || 7,
           source: "explicit",
         },
-        process.cwd()
+        process.cwd(),
       );
       console.log(
         result.action === "added"
           ? `Saved [${result.entry.memory.id}] (${result.entry.scope} ${result.entry.memory.type})`
-          : `Reinforced existing [${result.entry.memory.id}] (now ×${result.entry.memory.confirmations})`
+          : `Reinforced existing [${result.entry.memory.id}] (now ×${result.entry.memory.confirmations})`,
       );
       return;
     }
@@ -89,7 +92,7 @@ async function main(): Promise<void> {
       const { globalStoreDir, projectStoreDir, readIndex, rebuildAllIndexes } = await import("./store.js");
       rebuildAllIndexes(process.cwd());
       const parts = [readIndex(globalStoreDir()), readIndex(projectStoreDir(process.cwd()))].filter(
-        (s): s is string => Boolean(s)
+        (s): s is string => Boolean(s),
       );
       console.log(parts.length ? parts.join("\n\n") : "No memories yet.");
       return;
@@ -116,6 +119,24 @@ async function main(): Promise<void> {
     case "prune": {
       const { runPruneCli } = await import("./review.js");
       await runPruneCli(rest);
+      return;
+    }
+
+    case "consolidate": {
+      const { runConsolidateCli } = await import("./review.js");
+      await runConsolidateCli(rest);
+      return;
+    }
+
+    case "stats": {
+      const { runStatsCli } = await import("./review.js");
+      await runStatsCli(rest);
+      return;
+    }
+
+    case "dogfood": {
+      const { runDogfoodCli } = await import("./dogfood.js");
+      await runDogfoodCli(rest);
       return;
     }
 

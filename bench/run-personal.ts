@@ -42,7 +42,12 @@ for (const q of questions) {
   if (ok) passed += 1;
   console.log(
     `${ok ? "PASS" : "FAIL"}  ${q.question}\n      query="${q.query}" expect id~"${q.expectIdContains}" → ` +
-      (hits.length ? hits.map((h) => `[${h.entry.memory.id}]`).slice(0, 3).join(" ") : "(no hits)")
+      (hits.length
+        ? hits
+            .map((h) => `[${h.entry.memory.id}]`)
+            .slice(0, 3)
+            .join(" ")
+        : "(no hits)"),
   );
 }
 

@@ -1,14 +1,16 @@
-import { test } from "node:test";
 import assert from "node:assert/strict";
+import { test } from "node:test";
 import {
   createMemory,
+  detailOf,
+  isActive,
   isDecayed,
+  isExpired,
   isIndexEligible,
   parseMemory,
   serializeMemory,
   slugify,
   summaryOf,
-  detailOf,
 } from "../src/memory.js";
 
 test("frontmatter round-trip preserves fields", () => {
@@ -73,6 +75,58 @@ test("superseded and invalidated memories are never index-eligible", () => {
   const m = createMemory({ type: "preference", source: "explicit", summary: "Old preference." });
   m.supersededBy = "new-id";
   assert.equal(isIndexEligible(m), false);
+});
+
+test("validUntil: expired memories are inactive and index-ineligible", () => {
+  const m = createMemory({
+    type: "fact",
+    source: "explicit",
+    summary: "Pin vite to 6.x until the plugin catches up.",
+    validUntil: "2026-06-01",
+  });
+  const before = new Date("2026-05-01");
+  const after = new Date("2026-07-01");
+  assert.equal(isExpired(m, before), false);
+  assert.equal(isActive(m, before), true);
+  assert.equal(isExpired(m, after), true);
+  assert.equal(isActive(m, after), false);
+  assert.equal(isIndexEligible(m, after), false);
+
+  const noTtl = createMemory({ type: "fact", source: "explicit", summary: "No expiry here." });
+  assert.equal(isExpired(noTtl, after), false);
+});
+
+test("related ids render as wikilinks in the body", () => {
+  const m = createMemory({
+    type: "preference",
+    source: "explicit",
+    summary: "New preference.",
+    related: ["old-memory-id", "other-id"],
+  });
+  assert.deepEqual(m.related, ["old-memory-id", "other-id"]);
+  assert.match(m.body, /Related: \[\[old-memory-id\]\], \[\[other-id\]\]/);
+});
+
+test("garbage frontmatter values never crash the parser", () => {
+  const raw = [
+    "---",
+    "id: junk-test",
+    "importance: not-a-number",
+    "confirmations: -5",
+    "tags: just-a-string",
+    "supersededBy: 42",
+    "validUntil: whenever",
+    "sourceSessions: [a, b, c, d, e, f, g]",
+    "---",
+    "Still parses.",
+  ].join("\n");
+  const m = parseMemory(raw);
+  assert.equal(m.importance, 5);
+  assert.equal(m.confirmations, 1);
+  assert.deepEqual(m.tags, []);
+  assert.equal(m.supersededBy, null);
+  assert.equal(m.validUntil, null);
+  assert.equal(m.sourceSessions.length, 5); // capped at last 5
 });
 
 test("decay: unconfirmed inferred memories fade after 90 days", () => {

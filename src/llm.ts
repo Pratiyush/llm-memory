@@ -17,11 +17,15 @@ export async function runLLM(prompt: string): Promise<string> {
 async function runClaudeCli(prompt: string, model: string): Promise<string> {
   const args = [
     "-p",
-    "--model", model,
-    "--output-format", "json",
-    "--tools", "",
+    "--model",
+    model,
+    "--output-format",
+    "json",
+    "--tools",
+    "",
     "--strict-mcp-config",
-    "--mcp-config", '{"mcpServers":{}}',
+    "--mcp-config",
+    '{"mcpServers":{}}',
     "--no-session-persistence",
   ];
   const stdout = await run("claude", args, prompt, {
@@ -33,9 +37,7 @@ async function runClaudeCli(prompt: string, model: string): Promise<string> {
     // --output-format json emits either a single result object (older CLIs)
     // or an array of events whose last "result" element carries the reply.
     const parsed = JSON.parse(stdout);
-    const wrapper = Array.isArray(parsed)
-      ? parsed.findLast((e) => e?.type === "result")
-      : parsed;
+    const wrapper = Array.isArray(parsed) ? parsed.findLast((e) => e?.type === "result") : parsed;
     if (!wrapper) throw new Error("no result event in output");
     if (wrapper.is_error || (wrapper.subtype && wrapper.subtype !== "success")) {
       throw new Error(`claude -p returned ${wrapper.subtype ?? "error"}`);
@@ -107,9 +109,7 @@ export function parseJsonArray(reply: string): unknown[] {
     try {
       const parsed = JSON.parse(c.slice(start, end + 1));
       if (Array.isArray(parsed)) return parsed;
-    } catch {
-      continue;
-    }
+    } catch {}
   }
   throw new Error(`LLM reply did not contain a JSON array: ${reply.slice(0, 300)}`);
 }

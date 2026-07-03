@@ -1,9 +1,12 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { MEMORY_TYPES, Scope, isActive, summaryOf } from "./memory.js";
-import { Hit, KeywordIndex } from "./recall.js";
+import { captureError } from "./audit.js";
+import { fileDogfood } from "./dogfood.js";
+import { GuardrailError } from "./guardrails.js";
+import { isActive, MEMORY_TYPES, type Scope, summaryOf } from "./memory.js";
 import { confirmEntry, contradictEntry, logAndReindex, saveExplicit, supersedeEntry } from "./ops.js";
+import { type Hit, KeywordIndex } from "./recall.js";
 import {
   getMemory,
   globalStoreDir,
@@ -19,6 +22,27 @@ function text(s: string) {
   return { content: [{ type: "text" as const, text: s }] };
 }
 
+type ToolResult = ReturnType<typeof text> & { isError?: boolean };
+
+/**
+ * Wrap a tool handler with error capture: guardrail refusals and unexpected
+ * failures come back to the agent as readable text (with isError set) instead
+ * of killing the MCP request, and land in the audit journal.
+ */
+function guarded<A>(name: string, handler: (args: A) => Promise<ToolResult>) {
+  return async (args: A): Promise<ToolResult> => {
+    try {
+      return await handler(args);
+    } catch (err) {
+      captureError("mcp", name, err);
+      if (err instanceof GuardrailError) {
+        return { ...text(`Refused by guardrail: ${err.message}`), isError: true };
+      }
+      return { ...text(`${name} failed: ${err instanceof Error ? err.message : err}`), isError: true };
+    }
+  };
+}
+
 export function formatHits(hits: Hit[]): string {
   if (hits.length === 0) {
     return "No matching memories. Try broader keywords, or memory_index for the full overview.";
@@ -28,7 +52,7 @@ export function formatHits(hits: Hit[]): string {
     const m = entry.memory;
     const status = isActive(m) ? "" : m.supersededBy ? ` superseded-by:${m.supersededBy}` : " invalidated";
     parts.push(
-      `${i + 1}. [${m.id}] (${entry.scope} ${m.type}, ${m.source}, i${m.importance} ×${m.confirmations}, last ${m.lastConfirmed}${status})\n${m.body.trim()}`
+      `${i + 1}. [${m.id}] (${entry.scope} ${m.type}, ${m.source}, i${m.importance} ×${m.confirmations}, last ${m.lastConfirmed}${status})\n${m.body.trim()}`,
     );
   });
   const rest = hits.slice(FULL_BODY_HITS);
@@ -36,8 +60,11 @@ export function formatHits(hits: Hit[]): string {
     parts.push(
       "More matches:\n" +
         rest
-          .map(({ entry }) => `- [${entry.memory.id}] ${summaryOf(entry.memory)} (${entry.scope} ${entry.memory.type})`)
-          .join("\n")
+          .map(
+            ({ entry }) =>
+              `- [${entry.memory.id}] ${summaryOf(entry.memory)} (${entry.scope} ${entry.memory.type})`,
+          )
+          .join("\n"),
     );
   }
   return parts.join("\n\n");
@@ -53,20 +80,29 @@ export function buildServer(cwd = process.cwd()): McpServer {
       description:
         "Search Pratiyush's long-term memory (preferences, lessons, facts, procedures) by keywords. " +
         "Call when past preferences, decisions, conventions, or lessons might be relevant to the task, " +
-        "or when the user refers to something from a previous session. Cheap: no LLM behind it.",
+        "or when the user refers to something from a previous session. For temporal questions " +
+        "('what did I learn last week') pass since/before with an empty query. Cheap: no LLM behind it.",
       inputSchema: {
         query: z.string().describe("Keywords to search for, e.g. 'package manager node'"),
         scope: z.enum(["global", "project", "both"]).default("both"),
         type: z.enum(MEMORY_TYPES).optional().describe("Restrict to one memory type"),
         limit: z.number().int().min(1).max(20).default(5),
         includeInactive: z.boolean().default(false).describe("Include superseded/invalidated memories"),
+        since: z
+          .string()
+          .optional()
+          .describe("Temporal filter YYYY-MM-DD: only memories created/confirmed on or after this date"),
+        before: z
+          .string()
+          .optional()
+          .describe("Temporal filter YYYY-MM-DD: only memories from before this date"),
       },
     },
-    async ({ query, scope, type, limit, includeInactive }) => {
+    guarded("memory_recall", async ({ query, scope, type, limit, includeInactive, since, before }) => {
       const index = new KeywordIndex(loadAll(cwd));
-      const hits = index.search(query, { scope, type, limit, includeInactive });
+      const hits = index.search(query, { scope, type, limit, includeInactive, since, before });
       return text(formatHits(hits));
-    }
+    }),
   );
 
   server.registerTool(
@@ -79,26 +115,47 @@ export function buildServer(cwd = process.cwd()): McpServer {
         "or asks you to remember something. Do NOT save one-off task details or secrets. " +
         "Near-duplicates reinforce the existing memory instead of creating a new one.",
       inputSchema: {
-        content: z.string().describe("The memory: first sentence is a self-contained summary, optionally followed by evidence/details"),
+        content: z
+          .string()
+          .describe(
+            "The memory: first sentence is a self-contained summary, optionally followed by evidence/details",
+          ),
         type: z.enum(MEMORY_TYPES),
-        scope: z.enum(["global", "project"]).describe("global = true of the user everywhere; project = this repo only"),
+        scope: z
+          .enum(["global", "project"])
+          .describe("global = true of the user everywhere; project = this repo only"),
         tags: z.array(z.string()).max(8).default([]),
         importance: z.number().int().min(1).max(10).default(7),
+        validUntil: z
+          .string()
+          .optional()
+          .describe("Optional expiry YYYY-MM-DD for time-bound facts (versions, deadlines, workarounds)"),
       },
     },
-    async ({ content, type, scope, tags, importance }) => {
+    guarded("memory_save", async ({ content, type, scope, tags, importance, validUntil }) => {
       const [summary, ...rest] = content.trim().split("\n");
       const result = saveExplicit(
-        { type, scope: scope as Scope, summary: (summary ?? "").trim(), detail: rest.join("\n").trim(), tags, importance, source: "explicit" },
-        cwd
+        {
+          type,
+          scope: scope as Scope,
+          summary: (summary ?? "").trim(),
+          detail: rest.join("\n").trim(),
+          tags,
+          importance,
+          validUntil: validUntil ?? null,
+          source: "explicit",
+        },
+        cwd,
+        undefined,
+        "mcp",
       );
       const m = result.entry.memory;
       return text(
         result.action === "added"
           ? `Saved ${result.entry.scope} ${m.type} [${m.id}].`
-          : `Matched existing [${m.id}] — reinforced instead of duplicating (now ×${m.confirmations}).`
+          : `Matched existing [${m.id}] — reinforced instead of duplicating (now ×${m.confirmations}).`,
       );
-    }
+    }),
   );
 
   server.registerTool(
@@ -118,30 +175,54 @@ export function buildServer(cwd = process.cwd()): McpServer {
           .describe("Required for supersede: the new memory text (first line = summary)"),
       },
     },
-    async ({ id, verdict, replacement }) => {
+    guarded("memory_feedback", async ({ id, verdict, replacement }) => {
       const entry = getMemory(cwd, id);
       if (!entry) return text(`No memory with id [${id}]. Use memory_recall to find the right id.`);
       const m = entry.memory;
       if (verdict === "confirm") {
         confirmEntry(entry, cwd);
-        logAndReindex("CONFIRM", entry, cwd);
+        logAndReindex("CONFIRM", entry, cwd, undefined, "mcp");
         return text(`Confirmed [${id}] (now ×${m.confirmations}).`);
       }
       if (verdict === "contradict") {
         contradictEntry(entry, cwd);
-        logAndReindex("CONTRADICT", entry, cwd);
+        logAndReindex("CONTRADICT", entry, cwd, undefined, "mcp");
         return text(
           m.invalidatedAt
             ? `Contradicted [${id}] — now invalidated (${m.contradictions} contradictions).`
-            : `Contradicted [${id}] (${m.contradictions} so far${m.source === "explicit" ? "; explicit memories are flagged for review, never auto-invalidated" : ""}).`
+            : `Contradicted [${id}] (${m.contradictions} so far${m.source === "explicit" ? "; explicit memories are flagged for review, never auto-invalidated" : ""}).`,
         );
       }
       if (!replacement?.trim()) return text("supersede requires `replacement` text.");
       const [summary, ...rest] = replacement.trim().split("\n");
-      const created = supersedeEntry(entry, { summary: (summary ?? "").trim(), detail: rest.join("\n").trim() }, cwd);
-      logAndReindex("SUPERSEDE", created, cwd);
+      const created = supersedeEntry(
+        entry,
+        { summary: (summary ?? "").trim(), detail: rest.join("\n").trim() },
+        cwd,
+      );
+      logAndReindex("SUPERSEDE", created, cwd, undefined, "mcp");
       return text(`Superseded [${id}] → new memory [${created.memory.id}].`);
-    }
+    }),
+  );
+
+  server.registerTool(
+    "memory_dogfood",
+    {
+      title: "File memory-system feedback",
+      description:
+        "File an improvement observation about the MEMORY SYSTEM ITSELF (not about the user). " +
+        "Call when you notice the system misbehaving: recall returned wrong/no results for something " +
+        "stored, duplicate memories exist, the index looks wrong or stale, extraction saved junk, or a " +
+        "capability is clearly missing. These entries become the system's improvement backlog.",
+      inputSchema: {
+        title: z.string().max(200).describe("One-line description of the problem or idea"),
+        detail: z.string().optional().describe("Evidence: what you tried, what you expected, what happened"),
+      },
+    },
+    guarded("memory_dogfood", async ({ title, detail }) => {
+      fileDogfood({ source: "mcp", title, detail });
+      return text("Filed to the dogfood backlog. Review with `llm-memory dogfood`.");
+    }),
   );
 
   server.registerTool(
@@ -155,7 +236,7 @@ export function buildServer(cwd = process.cwd()): McpServer {
         scope: z.enum(["global", "project", "both"]).default("both"),
       },
     },
-    async ({ scope }) => {
+    guarded("memory_index", async ({ scope }) => {
       rebuildAllIndexes(cwd);
       const parts: string[] = [];
       if (scope !== "project") {
@@ -167,7 +248,7 @@ export function buildServer(cwd = process.cwd()): McpServer {
         if (idx) parts.push(idx.trim());
       }
       return text(parts.length ? parts.join("\n\n") : "No memories stored yet.");
-    }
+    }),
   );
 
   return server;
