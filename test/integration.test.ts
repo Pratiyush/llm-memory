@@ -250,6 +250,7 @@ test("integration: MCP full tool round-trip", async () => {
     "memory_session_save",
     "memory_session_resume",
     "memory_session_list",
+    "memory_attention",
     "memory_sync",
     "memory_index",
   ]);

@@ -7,7 +7,7 @@ import { z } from "zod";
 import { audit, captureError } from "./audit.js";
 import { fileDogfood } from "./dogfood.js";
 import { GuardrailError, sanitizeContent, storeHealthWarning } from "./guardrails.js";
-import { parseJsonArray, runLLM } from "./llm.js";
+import { parseJsonArray, parseJsonObject, runLLM } from "./llm.js";
 import {
   clampImportance,
   createMemory,
@@ -204,7 +204,15 @@ export interface ExtractionResult {
 
 export async function runExtraction(
   transcriptPath: string,
-  opts: { cwd: string; sessionId?: string; dryRun?: boolean; minUserTurns?: number },
+  opts: {
+    cwd: string;
+    sessionId?: string;
+    dryRun?: boolean;
+    minUserTurns?: number;
+    /** Also auto-write/update this conversation's session note (hook path sets this). */
+    sessionNote?: boolean;
+    fullSessionId?: string;
+  },
   deps: ExtractionDeps = {},
 ): Promise<ExtractionResult> {
   const llm = deps.llm ?? runLLM;
@@ -213,6 +221,16 @@ export async function runExtraction(
   const sessionId = (opts.sessionId ?? compressed.sessionId ?? path.basename(transcriptPath, ".jsonl"))
     .slice(0, 8)
     .replace(/-+$/, "");
+
+  // auto session note (episodic layer) — independent of memory extraction, so
+  // even a short session lands on the resume board
+  if (opts.sessionNote && !opts.dryRun) {
+    await writeSessionNote(compressed, {
+      cwd: opts.cwd,
+      fullSessionId: opts.fullSessionId ?? opts.sessionId ?? compressed.sessionId ?? sessionId,
+      llm,
+    });
+  }
 
   const minTurns = opts.minUserTurns ?? MIN_USER_TURNS;
   if (compressed.userTurns < minTurns) {
@@ -448,6 +466,61 @@ function applyDecision(
   }
 }
 
+// ---------- auto session note ----------
+
+/** First real user message in the compressed transcript (for a stub title). */
+function firstUserTurn(text: string): string {
+  const line = text.split("\n").find((l) => l.startsWith("U: ") && !l.startsWith("U: [tool"));
+  return line ? line.slice(3).trim() : "";
+}
+
+const SESSION_NOTE_MIN_TURNS = 3;
+
+/**
+ * Auto-write/update this conversation's session note. Rich LLM summary when the
+ * session has real content; a cheap stub (title from the opening message)
+ * otherwise, so every session still lands on the resume board. Never throws —
+ * a failed note must not break memory extraction.
+ */
+async function writeSessionNote(
+  compressed: CompressedTranscript,
+  opts: { cwd: string; fullSessionId: string; llm: (p: string) => Promise<string> },
+): Promise<void> {
+  try {
+    const { saveSession } = await import("./sessions.js");
+    const intent = firstUserTurn(compressed.text).slice(0, 400);
+    if (compressed.userTurns < SESSION_NOTE_MIN_TURNS) {
+      saveSession({
+        sessionId: opts.fullSessionId,
+        cwd: opts.cwd,
+        title: (intent || "Short session").slice(0, 70),
+        openingIntent: intent,
+        status: "in-progress",
+      });
+      return;
+    }
+    const prompt = loadPrompt("session", { TRANSCRIPT: compressed.text });
+    const o = parseJsonObject(await opts.llm(prompt));
+    const s = (k: string): string | undefined => {
+      const v = o[k];
+      return typeof v === "string" && v.trim() ? v.trim() : undefined;
+    };
+    saveSession({
+      sessionId: opts.fullSessionId,
+      cwd: opts.cwd,
+      title: (s("title") ?? intent ?? "Session").slice(0, 70),
+      summary: s("summary"),
+      learnings: s("learnings"),
+      state: s("state"),
+      nextSteps: s("next"),
+      openingIntent: intent,
+      status: "in-progress",
+    });
+  } catch (err) {
+    captureError("extract", "session note", err);
+  }
+}
+
 // ---------- lock ----------
 
 function lockPath(): string {
@@ -500,7 +573,9 @@ export async function runExtractCli(args: string[]): Promise<void> {
     const result = await runExtraction(transcript, {
       cwd: values.cwd,
       sessionId: values.session,
+      fullSessionId: values.session,
       dryRun: values["dry-run"],
+      sessionNote: !values["dry-run"], // hook-driven extraction also writes the session note
     });
     if (result.skipped) {
       console.log(`Skipped: ${result.skipped}`);

@@ -353,6 +353,47 @@ test("UPDATE merges content into the target; SUPERSEDE replaces inferred memorie
   assert.deepEqual(replacement?.memory.related, [old?.memory.id]);
 });
 
+test("sessionNote:true auto-writes a session record from the same transcript", async () => {
+  const noted = async (prompt: string): Promise<string> => {
+    if (prompt.includes("journal note")) {
+      return JSON.stringify({
+        title: "pnpm switch + CI port fix",
+        summary: "Switched installs to pnpm and fixed a CI port collision.",
+        learnings: "Mock server needs PORT=0 on CI.",
+        state: "Both changes applied.",
+        next: "Add a regression test.",
+      });
+    }
+    if (prompt.includes("memory-extraction")) {
+      return JSON.stringify([
+        {
+          type: "preference",
+          project: null,
+          source: "explicit",
+          summary: "Use pnpm, not npm.",
+          detail: "",
+          tags: ["tooling"],
+          importance: 8,
+        },
+      ]);
+    }
+    return '[{"index":0,"action":"ADD"}]';
+  };
+  await runExtraction(
+    FIXTURE,
+    { cwd: project, sessionId: "fixt", fullSessionId: "fixture-session-1234", sessionNote: true },
+    { llm: noted },
+  );
+  const { listSessionRecords } = await import("../src/sessions.js");
+  const recs = listSessionRecords();
+  assert.equal(recs.length, 1);
+  assert.equal(recs[0]?.title, "pnpm switch + CI port fix");
+  assert.equal(recs[0]?.nextSteps, "Add a regression test.");
+  assert.match(recs[0]?.resume ?? "", /claude --resume fixture-session-1234/);
+  // the memory was still extracted alongside the note
+  assert.equal(listMemories(globalStoreDir(), "global").length, 1);
+});
+
 test("inferred candidate can never supersede an explicit memory", async () => {
   // seed an explicit memory, then have the LLM try to SUPERSEDE it with an inferred candidate
   const { saveExplicit } = await import("../src/ops.js");

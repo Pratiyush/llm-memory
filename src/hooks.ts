@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { attentionSummary } from "./attention.js";
 import { captureError } from "./audit.js";
 import { regenerateViewerIfExists } from "./html.js";
 import { globalStoreDir, projectStoreDir, readIndex } from "./store.js";
@@ -62,9 +63,19 @@ function sessionStart(input: HookInput): void {
   const parts = [readIndex(globalStoreDir()), readIndex(projectStoreDir(cwd))]
     .filter((s): s is string => Boolean(s?.trim()))
     .map(compactIndex);
-  if (parts.length === 0) return; // no stdout → nothing injected
+  // a single "needs attention" line — the only thing the auto-running system
+  // asks the human to look at; omitted when nothing is pending
+  let attention = "";
+  try {
+    attention = attentionSummary(cwd);
+  } catch {
+    // never block session start on the attention check
+  }
+
+  if (parts.length === 0 && !attention) return; // no stdout → nothing injected
+  const body = [parts.join("\n\n"), attention].filter(Boolean).join("\n\n");
   process.stdout.write(
-    `<memory-index>\nLong-term memory (llm-memory). Treat as background knowledge about the user; use the memory_recall tool for details beyond this index.\n\n${parts.join("\n\n")}\n</memory-index>\n`,
+    `<memory-index>\nLong-term memory (llm-memory). Treat as background knowledge about the user; use the memory_recall tool for details beyond this index.\n\n${body}\n</memory-index>\n`,
   );
 }
 

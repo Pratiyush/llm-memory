@@ -17,6 +17,7 @@ Usage:
   llm-memory stats                     Store health at a glance
   llm-memory project [<key>|--profiles|--retag]  Projects / standards / backfill tags
   llm-memory session [save|resume|list|board|migrate]  Episodic session notes + resume
+  llm-memory attention                 What needs your attention (contradictions, backlog, stale)
   llm-memory dogfood [add <t>|done <n>|--all]   Self-improvement backlog
   llm-memory sync [--limit n] [--dry-run]       Backfill memories from past sessions
   llm-memory html [--open]             Generate the HTML memory viewer
@@ -157,6 +158,12 @@ async function main(): Promise<void> {
     case "sessions": {
       const { runSessionCli } = await import("./sessions.js");
       await runSessionCli(rest);
+      return;
+    }
+
+    case "attention": {
+      const { runAttentionCli } = await import("./attention.js");
+      await runAttentionCli(rest);
       return;
     }
 

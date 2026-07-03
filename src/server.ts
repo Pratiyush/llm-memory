@@ -356,6 +356,26 @@ export function buildServer(cwd = process.cwd()): McpServer {
   );
 
   server.registerTool(
+    "memory_attention",
+    {
+      title: "What needs the user's attention",
+      description:
+        "List the few things in the memory system that need a human decision: contradicted memories to keep " +
+        "or drop, the system's own backlog, and stale open sessions. Call when the user asks 'what needs my " +
+        "attention', 'anything for me to review', or when catching up.",
+      inputSchema: {},
+    },
+    guarded("memory_attention", async () => {
+      const { gatherAttention } = await import("./attention.js");
+      const items = gatherAttention(cwd);
+      if (items.length === 0) return text("Nothing needs attention — the system is running clean.");
+      return text(
+        items.map((i) => `• (${i.kind}) ${i.label}${i.action ? `\n    → ${i.action}` : ""}`).join("\n"),
+      );
+    }),
+  );
+
+  server.registerTool(
     "memory_sync",
     {
       title: "Sync memories from past sessions",

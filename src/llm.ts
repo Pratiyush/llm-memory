@@ -140,3 +140,21 @@ export function parseJsonArray(reply: string): unknown[] {
   }
   throw new Error(`LLM reply did not contain a JSON array: ${reply.slice(0, 300)}`);
 }
+
+/** Extract the first JSON object from an LLM reply (handles ```json fences and prose). */
+export function parseJsonObject(reply: string): Record<string, unknown> {
+  const fenced = reply.match(/```(?:json)?\s*([\s\S]*?)```/);
+  for (const c of [fenced?.[1], reply]) {
+    if (!c) continue;
+    const start = c.indexOf("{");
+    const end = c.lastIndexOf("}");
+    if (start === -1 || end <= start) continue;
+    try {
+      const parsed = JSON.parse(c.slice(start, end + 1));
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {}
+  }
+  throw new Error(`LLM reply did not contain a JSON object: ${reply.slice(0, 300)}`);
+}
