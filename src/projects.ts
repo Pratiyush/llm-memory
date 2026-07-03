@@ -1,8 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { isActive, type MemoryType, recencyFactor, summaryOf } from "./memory.js";
-import { globalStoreDir, loadAll, type StoreEntry } from "./store.js";
+import { audit } from "./audit.js";
+import { parseJsonArray, runLLM } from "./llm.js";
+import { isActive, type MemoryType, recencyFactor, slugify, summaryOf } from "./memory.js";
+import { getMemory, globalStoreDir, loadAll, projectKey, type StoreEntry, saveEntry } from "./store.js";
+import { claudeProjectsDir, projectDirToCwd } from "./sync.js";
 
 /**
  * Projects are the organizing dimension: every memory carries a `project` key
@@ -135,9 +139,18 @@ export async function runProjectCli(args: string[]): Promise<void> {
   const { values, positionals } = parseArgs({
     args,
     allowPositionals: true,
-    options: { profiles: { type: "boolean", default: false } },
+    options: {
+      profiles: { type: "boolean", default: false },
+      retag: { type: "boolean", default: false },
+      "dry-run": { type: "boolean", default: false },
+    },
   });
   const cwd = process.cwd();
+
+  if (values.retag) {
+    await runRetagCli(values["dry-run"] ? ["--dry-run"] : []);
+    return;
+  }
 
   if (values.profiles) {
     const dir = path.join(globalStoreDir(), "projects");
@@ -200,4 +213,145 @@ export async function runProjectCli(args: string[]): Promise<void> {
 /** Sorted score for HTML/index use: importance × recency. */
 export function projectRank(e: StoreEntry, now = new Date()): number {
   return e.memory.importance * recencyFactor(e.memory, now);
+}
+
+/** Common local roots that hold the user's repos — scanned for real project names. */
+function repoRoots(): string[] {
+  const home = process.env.HOME || "";
+  return [
+    path.join(home, "Github"),
+    path.join(home, "github"),
+    path.join(home, "Desktop", "AI"),
+    path.join(home, "Projects"),
+    path.join(home, "src"),
+  ];
+}
+
+/**
+ * Known project keys across the machine, from three sources so retag/extract
+ * have accurate candidates: actual local repo folders (most reliable), past
+ * session directories, and already-tagged memories. A repo nested under a
+ * non-repo root (e.g. Stock-Finder inside an algo-trading folder) is found by
+ * scanning one level deeper too.
+ */
+export function knownProjectKeys(cwd: string): string[] {
+  const keys = new Set<string>();
+  const add = (dir: string) => {
+    const k = projectKey(dir);
+    if (k) keys.add(k);
+  };
+  for (const root of repoRoots()) {
+    try {
+      for (const d of fs.readdirSync(root, { withFileTypes: true })) {
+        if (!d.isDirectory() || d.name.startsWith(".")) continue;
+        const child = path.join(root, d.name);
+        keys.add(slugify(d.name, 40)); // the folder name itself is a candidate
+        // one level deeper catches repos grouped under a non-repo parent
+        try {
+          for (const g of fs.readdirSync(child, { withFileTypes: true })) {
+            if (
+              g.isDirectory() &&
+              (fs.existsSync(path.join(child, g.name, ".git")) ||
+                fs.existsSync(path.join(child, g.name, "package.json")))
+            ) {
+              keys.add(slugify(g.name, 40));
+            }
+          }
+        } catch {
+          // not readable — skip
+        }
+      }
+    } catch {
+      // root doesn't exist — skip
+    }
+  }
+  try {
+    for (const d of fs.readdirSync(claudeProjectsDir(), { withFileTypes: true })) {
+      if (d.isDirectory() && !d.name.startsWith(".")) add(projectDirToCwd(d.name));
+    }
+  } catch {
+    // no ~/.claude/projects
+  }
+  for (const e of loadAll(cwd)) if (e.memory.project) keys.add(e.memory.project);
+  return [...keys].sort();
+}
+
+function retagPromptPath(): string {
+  return path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "prompts", "retag.md");
+}
+
+/**
+ * `llm-memory project --retag [--dry-run]` — one-shot LLM pass that assigns a
+ * project to memories that currently have none. Classifies from each memory's
+ * own text (no transcripts re-read), so no duplicates and confirmation counts
+ * are preserved — the clean way to backfill project tags onto old memories.
+ */
+export async function runRetagCli(
+  args: string[],
+  llm: (p: string) => Promise<string> = runLLM,
+): Promise<void> {
+  const { values } = parseArgs({ args, options: { "dry-run": { type: "boolean", default: false } } });
+  const cwd = process.cwd();
+  const untagged = loadAll(cwd).filter((e) => isActive(e.memory) && e.memory.project === null);
+  if (untagged.length === 0) {
+    console.log("No untagged memories — nothing to retag.");
+    return;
+  }
+
+  const template = fs.readFileSync(retagPromptPath(), "utf8");
+  const prompt = template
+    .replace("{{PROJECTS}}", knownProjectKeys(cwd).join(", ") || "(none known yet)")
+    .replace(
+      "{{MEMORIES}}",
+      untagged.map((e) => `- ${e.memory.id} · ${e.memory.type} · ${summaryOf(e.memory)}`).join("\n"),
+    );
+
+  console.log(`Classifying ${untagged.length} untagged memories…`);
+  const raw = parseJsonArray(await llm(prompt));
+  const assignments = new Map<string, string | null>();
+  for (const r of raw) {
+    const o = r as { id?: string; project?: string | null };
+    if (typeof o?.id !== "string") continue;
+    const proj = o.project && o.project !== "null" ? slugify(String(o.project), 40) : null;
+    assignments.set(o.id, proj);
+  }
+
+  let changed = 0;
+  const byProject: Record<string, number> = {};
+  for (const entry of untagged) {
+    const proj = assignments.get(entry.memory.id);
+    if (!proj) continue;
+    byProject[proj] = (byProject[proj] ?? 0) + 1;
+    changed += 1;
+    if (values["dry-run"]) {
+      console.log(`  ${entry.memory.id} → ${proj}`);
+      continue;
+    }
+    entry.memory.project = proj;
+    saveEntry(entry);
+    audit({
+      kind: "mutation",
+      actor: "cli",
+      action: "RETAG",
+      id: entry.memory.id,
+      scope: entry.scope,
+      summary: proj,
+    });
+  }
+
+  const spread = Object.entries(byProject)
+    .sort((a, b) => b[1] - a[1])
+    .map(([k, n]) => `${k}:${n}`)
+    .join("  ");
+  if (values["dry-run"]) {
+    console.log(
+      `\nDry-run: would tag ${changed}/${untagged.length} (${spread}); ${untagged.length - changed} stay personal.`,
+    );
+    return;
+  }
+  const { refreshDerived } = await import("./ops.js");
+  refreshDerived(cwd);
+  console.log(
+    `\nRetagged ${changed}/${untagged.length} memories (${spread}); ${untagged.length - changed} left personal/universal.`,
+  );
 }

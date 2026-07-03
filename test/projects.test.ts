@@ -8,7 +8,7 @@ import { createMemory, parseMemory, serializeMemory } from "../src/memory.js";
 import { saveExplicit } from "../src/ops.js";
 import { listProjects, projectEntries, renderProjectProfile } from "../src/projects.js";
 import { findNearDuplicate } from "../src/recall.js";
-import { addMemory, globalStoreDir, listMemories, projectKey } from "../src/store.js";
+import { addMemory, globalStoreDir, listMemories, projectKey, saveEntry } from "../src/store.js";
 
 const FIXTURE = path.join(
   path.dirname(new URL(import.meta.url).pathname),
@@ -145,6 +145,38 @@ test("renderProjectProfile sections the standards and preserves the manual Notes
   const second = renderProjectProfile(repo, "sf", edited);
   assert.match(second, /My hand-written standard: prefer small PRs\./); // preserved
   assert.match(second, /Use uv, never pip\./); // regenerated content still present
+});
+
+test("retag assigns projects to untagged memories in place, preserving counts", async () => {
+  const { runRetagCli } = await import("../src/projects.js");
+  const sf = addMemory(
+    globalStoreDir(),
+    "global",
+    createMemory({ type: "fact", source: "inferred", summary: "The API lives in apps/api." }),
+    repo,
+  );
+  sf.memory.confirmations = 3;
+  saveEntry(sf);
+  addMemory(
+    globalStoreDir(),
+    "global",
+    createMemory({ type: "preference", source: "explicit", summary: "Prefers dark mode everywhere." }),
+    repo,
+  );
+
+  const mock = async (prompt: string): Promise<string> =>
+    JSON.stringify([
+      { id: "the-api-lives-in-apps-api", project: "stock-finder" },
+      { id: "prefers-dark-mode-everywhere", project: null },
+    ]);
+
+  await runRetagCli([], mock);
+  const all = listMemories(globalStoreDir(), "global");
+  const tagged = all.find((e) => e.memory.id === "the-api-lives-in-apps-api");
+  assert.equal(tagged?.memory.project, "stock-finder");
+  assert.equal(tagged?.memory.confirmations, 3); // count preserved, no duplicate created
+  assert.equal(all.find((e) => e.memory.id === "prefers-dark-mode-everywhere")?.memory.project, null);
+  assert.equal(all.length, 2); // no new memories
 });
 
 test("extraction sets project on candidates and keeps cross-project apart", async () => {
