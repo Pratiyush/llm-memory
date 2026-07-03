@@ -16,11 +16,15 @@ To remove: `node dist/index.js uninstall` — hooks and MCP registration are rem
 
 Works on macOS, Linux, and Windows (the store is `<your home>/.memory` everywhere).
 
-## Daily use — you mostly do nothing
+## Daily use — you do nothing
 
-- **Session start**: your memory index is injected automatically (`<memory-index>` block). The agent knows your preferences without being told.
-- **During a session**: say "remember that I …" and the agent calls `memory_save`. Ask "what do you know about X?" and it calls `memory_recall`. Ask "what did I learn last week?" and it uses temporal recall.
-- **Session end**: extraction runs in the background (~1 min, 2 LLM calls). Preferences you stated, corrections you made, lessons from bugs, project paths/configs/repo URLs, personality notes, and improvement suggestions get saved — deduplicated against what's already known.
+It's fully automatic. Every session, with no action from you:
+
+- **Session start**: your memory index is injected (`<memory-index>`), plus a one-line **needs-attention** nudge if anything wants a decision. The agent knows your preferences without being told.
+- **During a session**: say "remember that I …" → `memory_save`; "what do you know about X?" → `memory_recall`; "what did I learn last week?" → temporal recall; "save/resume session" → the session tools.
+- **Session end** (and on context compaction): a background pass (~1 min) extracts durable memories *and* writes this conversation's session note with a `claude --resume` id. Everything derived — index, HTML viewer, project profiles — regenerates.
+
+**The one thing to check occasionally:** `llm-memory attention` (or just react to the injected nudge). It lists the few things needing you: contradicted memories to keep/drop, stale open sessions, the system's dogfood backlog, recent errors. If it says "running clean," there's nothing to do.
 
 ## Backfill old sessions (sync)
 
@@ -38,14 +42,17 @@ llm-memory sync --limit 20     # process up to 20 transcripts (~2 LLM calls each
 ## Reviewing what it learned
 
 ```bash
+llm-memory attention           # what needs a decision (start here)
 llm-memory list                # every active memory
 llm-memory stats               # store health, promotion pipeline, 30-day activity
-llm-memory review              # recent mutations + contradicted memories + errors
-llm-memory review drop <id>    # that memory is wrong — invalidate it
-llm-memory review promote <id> # confirm it (promotes lessons toward the index)
-llm-memory history <id>        # how a belief evolved (supersede chain, oldest first)
+llm-memory project [<key>]     # projects, or one project's standards
+llm-memory session [list|board|resume <q>]  # resume board / continue past work
+llm-memory review drop|promote <id>          # a memory is wrong / confirm it
+llm-memory history <id>        # how a belief evolved (supersede chain)
 llm-memory html --open         # browse everything in the HTML viewer (light/dark)
 ```
+
+Sessions & resume: every conversation auto-lands a note (`~/.memory/sessions/`). `llm-memory session board` is your laptop-wide resume board; `session resume <topic>` prints the `claude --resume` command + context to pick up past work. (This replaced the standalone `session` skill.)
 
 Or open `~/.memory` as an **Obsidian vault** — index and memories are wikilinked.
 

@@ -7,12 +7,25 @@ Markdown files in `~/.memory` are the database (Obsidian-compatible; macOS/Linux
 **Docs**: [Usage guide](docs/USAGE.md) · [Technical docs](docs/TECHNICAL.md) · [Product page](docs/site/index.html) · [Benchmarks](bench/README.md)
 
 ```
-session ends ──SessionEnd hook──▶ extract (2 LLM calls) ──▶ memories/*.md + index.md
+session ends ──SessionEnd hook──▶ extract memories + write session note (auto)
 context compacts ──PreCompact hook──▶ same extraction (checkpoint; dedup makes it safe)
-session starts ──SessionStart hook──▶ <memory-index> injected into context
-mid-session ──MCP tools──▶ recall / save / feedback / dogfood / sync / index
+session starts ──SessionStart hook──▶ <memory-index> + "needs attention" nudge injected
+mid-session ──MCP tools──▶ recall / save / feedback / dogfood / session / attention / sync
 "sync my memory" ──memory_sync──▶ backfills all past sessions (watermarked)
 ```
+
+## It runs itself — you only look at what needs you
+
+Nothing here is manual. Every session automatically: extracts durable memories, reconciles them against what's known, writes an episodic session note (with a `claude --resume` id), regenerates the index / HTML viewer / project profiles, and injects your memory index at the next session's start.
+
+The **only** thing asked of you is a single injected line when something needs a decision — surfaced by `llm-memory attention` (also the `memory_attention` tool):
+
+| Runs automatically | Needs your attention (rare) |
+|---|---|
+| memory extraction + reconcile + promotion | contradicted memories — keep or drop? |
+| session notes + resume board | stale open sessions (>21d) |
+| project tagging + profiles + index + viewer | the system's own dogfood backlog |
+| decay / dedup / provenance | recent errors |
 
 ## How it learns
 
@@ -124,10 +137,13 @@ llm-memory prune [--dry-run]        # archive superseded/expired/decayed
 llm-memory consolidate [--dry-run]  # merge near-duplicates, then prune
 llm-memory stats                    # store health at a glance
 llm-memory dogfood [add|done|--all] # the self-improvement backlog
+llm-memory project [<key>|--profiles|--retag]  # projects, standards, backfill tags
+llm-memory session [save|resume|list|board|migrate]  # episodic notes + resume
+llm-memory attention                # what needs your decision
 llm-memory install / uninstall      # wire, update, or remove the integration
 ```
 
-MCP tools: `memory_recall` (keyword + temporal: `since`/`before`, empty query = "what did I learn last week"), `memory_save` (guardrailed, near-dup-aware, optional `validUntil`), `memory_feedback` (confirm/contradict/supersede), `memory_dogfood` (file system feedback), `memory_sync` (backfill past sessions in the background), `memory_index`.
+MCP tools: `memory_recall` (keyword + temporal `since`/`before` + `project` filter), `memory_save` (guardrailed, near-dup-aware, auto project-tag), `memory_feedback` (confirm/contradict/supersede), `memory_dogfood`, `memory_session_save`/`_resume`/`_list` (episodic notes + `claude --resume`), `memory_attention` (what needs you), `memory_sync` (backfill), `memory_index`.
 
 Config (optional): `~/.memory/config.json` — `{ "model": "claude-opus-4-8", "llm": "cli" | "sdk", "indexBudgetLines": 200 }`. The `sdk` backend uses `@anthropic-ai/sdk` + `ANTHROPIC_API_KEY` instead of the `claude` CLI.
 

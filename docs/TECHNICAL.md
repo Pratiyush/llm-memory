@@ -40,8 +40,15 @@ Module map (each file is one concern):
 | `hooks.ts` | SessionStart injection, SessionEnd detached extraction |
 | `server.ts` | MCP tools (all handlers wrapped with error capture) |
 | `html.ts` | Dependency-free md→HTML + single-file tabbed viewer |
-| `review.ts` | review/prune/consolidate/stats CLIs |
+| `review.ts` | review/prune/consolidate/stats/history CLIs |
+| `projects.ts` | project grouping, per-project standards + editable profiles, `--retag` |
+| `sessions.ts` | episodic session notes (save/resume/list/board), Obsidian migration |
+| `attention.ts` | the "what needs a human decision" surface (CLI + SessionStart nudge + tool) |
 | `install.ts` | install/update/uninstall, store migration |
+
+## Two layers: semantic + episodic
+
+llm-memory holds both halves of memory. **Semantic** = the durable, deduplicated, project-tagged memory store (`memories/`, the focus of this doc). **Episodic** = per-conversation session notes (`sessions/`) — summary, learnings, state, next steps, and a `claude --resume` id — written automatically at session end (LLM summary for real sessions, a cheap stub otherwise). The episodic layer replaced a standalone `session` skill; durable preferences/lessons still flow into the semantic store, so the two don't duplicate. Everything derived (index, HTML viewer, project profiles) regenerates on every mutation; the only human touchpoint is `attention.ts`.
 
 ## Data model
 
