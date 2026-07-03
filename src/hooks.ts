@@ -1,0 +1,76 @@
+import fs from "node:fs";
+import path from "node:path";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { globalStoreDir, projectStoreDir, readIndex } from "./store.js";
+
+interface HookInput {
+  session_id?: string;
+  transcript_path?: string;
+  cwd?: string;
+  reason?: string;
+}
+
+async function readStdinJson(): Promise<HookInput> {
+  let raw = "";
+  for await (const chunk of process.stdin) raw += chunk;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return {};
+  }
+}
+
+export async function runHook(kind: string | undefined): Promise<void> {
+  // Recursion guard: our own `claude -p` extraction calls fire hooks too.
+  if (process.env.LLM_MEMORY_NO_HOOK === "1") return;
+
+  const input = await readStdinJson();
+  if (kind === "session-start") return sessionStart(input);
+  if (kind === "session-end") return sessionEnd(input);
+  throw new Error("usage: llm-memory hook <session-start|session-end>");
+}
+
+/** Print the merged tier-1 index — SessionStart hook stdout is injected into context. */
+function sessionStart(input: HookInput): void {
+  const cwd = input.cwd || process.cwd();
+  const parts = [readIndex(globalStoreDir()), readIndex(projectStoreDir(cwd))].filter(
+    (s): s is string => Boolean(s?.trim())
+  );
+  if (parts.length === 0) return; // no stdout → nothing injected
+  process.stdout.write(
+    `<memory-index>\nLong-term memory (llm-memory). Treat as background knowledge about the user; use the memory_recall tool for details beyond this index.\n\n${parts.join("\n\n")}\n</memory-index>\n`
+  );
+}
+
+/**
+ * Kick off extraction as a detached child so exiting Claude Code never waits
+ * on an LLM call. Output goes to ~/.llm-memory/extract.log.
+ */
+function sessionEnd(input: HookInput): void {
+  const transcript = input.transcript_path;
+  if (!transcript || !fs.existsSync(transcript)) return;
+  // Cheap prefilter: don't even spawn for tiny sessions (< ~4KB is never 4 user turns).
+  try {
+    if (fs.statSync(transcript).size < 4096) return;
+  } catch {
+    return;
+  }
+
+  const storeDir = globalStoreDir();
+  fs.mkdirSync(storeDir, { recursive: true });
+  const logFd = fs.openSync(path.join(storeDir, "extract.log"), "a");
+  fs.writeSync(logFd, `\n[${new Date().toISOString()}] session ${input.session_id ?? "?"} (${input.reason ?? "end"}) cwd=${input.cwd ?? "?"}\n`);
+
+  const cliPath = fileURLToPath(new URL("./index.js", import.meta.url));
+  const args = [cliPath, "extract", transcript, "--cwd", input.cwd || process.cwd()];
+  if (input.session_id) args.push("--session", input.session_id);
+
+  const child = spawn(process.execPath, args, {
+    detached: true,
+    stdio: ["ignore", logFd, logFd],
+    env: process.env,
+  });
+  child.unref();
+  fs.closeSync(logFd);
+}

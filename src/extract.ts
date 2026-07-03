@@ -1,0 +1,405 @@
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
+import { z } from "zod";
+import {
+  MEMORY_SOURCES,
+  MEMORY_TYPES,
+  Scope,
+  clampImportance,
+  createMemory,
+  normalizeTags,
+  summaryOf,
+} from "./memory.js";
+import { KeywordIndex } from "./recall.js";
+import { confirmEntry, contradictEntry, supersedeEntry } from "./ops.js";
+import {
+  StoreEntry,
+  addMemory,
+  appendLog,
+  globalStoreDir,
+  loadAll,
+  projectStoreDir,
+  rebuildAllIndexes,
+  saveEntry,
+} from "./store.js";
+import { parseJsonArray, runLLM } from "./llm.js";
+
+const MAX_TRANSCRIPT_CHARS = 150_000;
+const MIN_USER_TURNS = 4;
+const MATCH_THRESHOLD = 1;
+const LOCK_STALE_MS = 10 * 60_000;
+
+// ---------- transcript compression ----------
+
+interface TranscriptLine {
+  type?: string;
+  isSidechain?: boolean;
+  isMeta?: boolean;
+  sessionId?: string;
+  message?: { role?: string; content?: unknown };
+}
+
+function blockToText(block: Record<string, unknown>): string {
+  switch (block.type) {
+    case "text":
+      return typeof block.text === "string" ? block.text : "";
+    case "tool_use": {
+      const input = JSON.stringify(block.input ?? {});
+      return `[tool: ${block.name}] ${input.slice(0, 120)}`;
+    }
+    case "tool_result": {
+      if (!block.is_error) return "";
+      const content =
+        typeof block.content === "string"
+          ? block.content
+          : Array.isArray(block.content)
+            ? block.content
+                .map((b) => (typeof b?.text === "string" ? b.text : ""))
+                .join(" ")
+            : "";
+      return `[tool error] ${content.slice(0, 200)}`;
+    }
+    default:
+      return "";
+  }
+}
+
+function contentToText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((b) => (b && typeof b === "object" ? blockToText(b as Record<string, unknown>) : ""))
+      .filter(Boolean)
+      .join("\n");
+  }
+  return "";
+}
+
+function stripInjected(text: string): string {
+  return text
+    .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "")
+    .replace(/<local-command-stdout>[\s\S]*?<\/local-command-stdout>/g, "")
+    .trim();
+}
+
+function isCommandNoise(text: string): boolean {
+  return text.includes("<command-name>") || text.includes("<local-command-caveat>");
+}
+
+export interface CompressedTranscript {
+  text: string;
+  userTurns: number;
+  sessionId?: string;
+}
+
+/**
+ * Turn a Claude Code JSONL transcript into a compact "U:/A:" dialogue:
+ * user text verbatim, assistant text truncated, tool calls as one-liners,
+ * tool results only when they errored. Sidechain/meta lines dropped.
+ */
+export function compressTranscript(jsonl: string): CompressedTranscript {
+  const lines: string[] = [];
+  let userTurns = 0;
+  let sessionId: string | undefined;
+
+  for (const raw of jsonl.split("\n")) {
+    if (!raw.trim()) continue;
+    let line: TranscriptLine;
+    try {
+      line = JSON.parse(raw);
+    } catch {
+      continue;
+    }
+    if (!sessionId && typeof line.sessionId === "string") sessionId = line.sessionId;
+    if (line.isSidechain || line.isMeta) continue;
+    if (line.type !== "user" && line.type !== "assistant") continue;
+
+    const text = stripInjected(contentToText(line.message?.content));
+    if (!text || isCommandNoise(text)) continue;
+
+    if (line.type === "user") {
+      const hasProse = !text.startsWith("[tool");
+      if (hasProse) userTurns += 1;
+      lines.push(`U: ${text.slice(0, 4000)}`);
+    } else {
+      lines.push(`A: ${text.slice(0, 700)}`);
+    }
+  }
+
+  let text = lines.join("\n\n");
+  if (text.length > MAX_TRANSCRIPT_CHARS) {
+    // Endings carry the corrections — keep the tail bigger than the head.
+    const head = text.slice(0, MAX_TRANSCRIPT_CHARS * 0.3);
+    const tail = text.slice(-MAX_TRANSCRIPT_CHARS * 0.7);
+    text = `${head}\n\n[... middle of session truncated ...]\n\n${tail}`;
+  }
+  return { text, userTurns, sessionId };
+}
+
+// ---------- LLM step schemas ----------
+
+const CandidateSchema = z.object({
+  type: z.enum(MEMORY_TYPES).catch("fact"),
+  scope: z.enum(["global", "project"]).catch("global"),
+  source: z.enum(MEMORY_SOURCES).catch("inferred"),
+  summary: z.string().min(5).max(400),
+  detail: z.string().catch(""),
+  tags: z.array(z.coerce.string()).catch([]),
+  importance: z.coerce.number().catch(5),
+});
+export type Candidate = z.infer<typeof CandidateSchema>;
+
+const ACTIONS = ["ADD", "CONFIRM", "UPDATE", "SUPERSEDE", "CONTRADICT", "NOOP"] as const;
+const DecisionSchema = z.object({
+  index: z.coerce.number().int(),
+  action: z.enum(ACTIONS).catch("NOOP"),
+  targetId: z.string().nullish().catch(null),
+  summary: z.string().nullish().catch(null),
+  detail: z.string().nullish().catch(null),
+  tags: z.array(z.coerce.string()).nullish().catch(null),
+  importance: z.coerce.number().nullish().catch(null),
+});
+export type Decision = z.infer<typeof DecisionSchema>;
+
+function packageRoot(): string {
+  return path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+}
+
+function loadPrompt(name: string, vars: Record<string, string>): string {
+  const file = path.join(packageRoot(), "prompts", `${name}.md`);
+  let prompt = fs.readFileSync(file, "utf8");
+  for (const [key, value] of Object.entries(vars)) {
+    prompt = prompt.replaceAll(`{{${key}}}`, value);
+  }
+  return prompt;
+}
+
+// ---------- pipeline ----------
+
+export interface ExtractionDeps {
+  llm?: (prompt: string) => Promise<string>;
+  now?: Date;
+}
+
+export interface ExtractionResult {
+  skipped?: string;
+  candidates: Candidate[];
+  decisions: (Decision & { applied?: string })[];
+}
+
+export async function runExtraction(
+  transcriptPath: string,
+  opts: { cwd: string; sessionId?: string; dryRun?: boolean },
+  deps: ExtractionDeps = {}
+): Promise<ExtractionResult> {
+  const llm = deps.llm ?? runLLM;
+  const jsonl = fs.readFileSync(transcriptPath, "utf8");
+  const compressed = compressTranscript(jsonl);
+  const sessionId = (opts.sessionId ?? compressed.sessionId ?? path.basename(transcriptPath, ".jsonl")).slice(0, 8);
+
+  if (compressed.userTurns < MIN_USER_TURNS) {
+    return { skipped: `only ${compressed.userTurns} user turns (<${MIN_USER_TURNS})`, candidates: [], decisions: [] };
+  }
+
+  // 1. extract candidates
+  const extractPrompt = loadPrompt("extract", { TRANSCRIPT: compressed.text, CWD: opts.cwd });
+  const rawCandidates = parseJsonArray(await llm(extractPrompt));
+  const candidates = rawCandidates
+    .map((c) => CandidateSchema.safeParse(c))
+    .filter((r): r is { success: true; data: Candidate } => r.success)
+    .map((r) => r.data)
+    .filter((c) => clampImportance(c.importance) >= 5)
+    .slice(0, 7);
+
+  if (candidates.length === 0) {
+    return { skipped: "no qualifying candidates", candidates: [], decisions: [] };
+  }
+
+  // 2. match against existing memories (keyword scorer, no embeddings)
+  const entries = loadAll(opts.cwd);
+  const index = new KeywordIndex(entries, deps.now);
+  const matchIds = new Map<string, StoreEntry>();
+  for (const c of candidates) {
+    const hits = index.search(`${c.summary} ${c.tags.join(" ")}`, { limit: 5, includeInactive: false });
+    for (const hit of hits) {
+      if (hit.score >= MATCH_THRESHOLD) matchIds.set(hit.entry.memory.id, hit.entry);
+    }
+  }
+  const matches = [...matchIds.values()];
+
+  // 3. reconcile (skip the LLM call when there is nothing to reconcile against)
+  let decisions: Decision[];
+  if (entries.length === 0 || matches.length === 0) {
+    decisions = candidates.map((_, i) => ({
+      index: i, action: "ADD" as const, targetId: null, summary: null, detail: null, tags: null, importance: null,
+    }));
+  } else {
+    const reconcilePrompt = loadPrompt("reconcile", {
+      MATCHES: matches
+        .map(
+          (e) =>
+            `- id=${e.memory.id} type=${e.memory.type} source=${e.memory.source} i${e.memory.importance} ×${e.memory.confirmations}: ${summaryOf(e.memory)}`
+        )
+        .join("\n"),
+      CANDIDATES: JSON.stringify(candidates, null, 2),
+    });
+    const rawDecisions = parseJsonArray(await llm(reconcilePrompt));
+    decisions = rawDecisions
+      .map((d) => DecisionSchema.safeParse(d))
+      .filter((r): r is { success: true; data: Decision } => r.success)
+      .map((r) => r.data);
+  }
+
+  // 4. apply
+  const results: (Decision & { applied?: string })[] = [];
+  for (const decision of decisions) {
+    const candidate = candidates[decision.index];
+    if (!candidate) continue;
+    const applied = opts.dryRun
+      ? "dry-run"
+      : applyDecision(decision, candidate, matchIds, opts.cwd, sessionId);
+    results.push({ ...decision, applied });
+  }
+  if (!opts.dryRun) rebuildAllIndexes(opts.cwd);
+
+  return { candidates, decisions: results };
+}
+
+function applyDecision(
+  decision: Decision,
+  candidate: Candidate,
+  matchIds: Map<string, StoreEntry>,
+  cwd: string,
+  sessionId: string
+): string {
+  const target = decision.targetId ? matchIds.get(decision.targetId) : undefined;
+  let action = decision.action;
+
+  // Machine guesses never silence what the user said — enforce in code, not just prompt.
+  if (action === "SUPERSEDE" && target && target.memory.source === "explicit" && candidate.source === "inferred") {
+    action = "CONTRADICT";
+  }
+  if (action !== "ADD" && action !== "NOOP" && !target) {
+    action = action === "CONFIRM" || action === "UPDATE" || action === "SUPERSEDE" ? "ADD" : "NOOP";
+  }
+
+  const summary = (decision.summary ?? candidate.summary).trim();
+  const detail = (decision.detail ?? candidate.detail).trim();
+  const tags = normalizeTags(decision.tags ?? candidate.tags);
+  const importance = clampImportance(decision.importance ?? candidate.importance);
+  const log = (act: string, id: string, sum: string, scope: Scope) =>
+    appendLog({ ts: new Date().toISOString(), sessionId, scope, action: act, id, summary: sum });
+
+  switch (action) {
+    case "NOOP":
+      return "noop";
+    case "ADD": {
+      let scope: Scope = candidate.scope;
+      let storeDir = scope === "project" ? projectStoreDir(cwd) : globalStoreDir();
+      if (!storeDir) {
+        scope = "global";
+        storeDir = globalStoreDir();
+      }
+      const memory = createMemory({
+        type: candidate.type, source: candidate.source, summary, detail, tags, importance, sourceSession: sessionId,
+      });
+      const entry = addMemory(storeDir, scope, memory, cwd);
+      log("ADD", entry.memory.id, summary, scope);
+      return `added [${entry.memory.id}]`;
+    }
+    case "CONFIRM": {
+      confirmEntry(target!, cwd, { sessionId, tags, importance });
+      log("CONFIRM", target!.memory.id, summaryOf(target!.memory), target!.scope);
+      return `confirmed [${target!.memory.id}] ×${target!.memory.confirmations}`;
+    }
+    case "UPDATE": {
+      const m = target!.memory;
+      m.body = detail ? `${summary}\n\n${detail}` : summary;
+      m.tags = normalizeTags([...m.tags, ...tags]);
+      m.importance = clampImportance(Math.max(m.importance, importance));
+      confirmEntry(target!, cwd, { sessionId });
+      log("UPDATE", m.id, summary, target!.scope);
+      return `updated [${m.id}]`;
+    }
+    case "SUPERSEDE": {
+      const created = supersedeEntry(target!, { summary, detail, tags, importance }, cwd, sessionId);
+      log("SUPERSEDE", created.memory.id, summary, created.scope);
+      return `superseded [${target!.memory.id}] → [${created.memory.id}]`;
+    }
+    case "CONTRADICT": {
+      contradictEntry(target!, cwd, sessionId);
+      log("CONTRADICT", target!.memory.id, summaryOf(target!.memory), target!.scope);
+      return `contradicted [${target!.memory.id}] (${target!.memory.contradictions})`;
+    }
+  }
+}
+
+// ---------- lock ----------
+
+function lockPath(): string {
+  return path.join(globalStoreDir(), ".lock");
+}
+
+export function acquireLock(): boolean {
+  const file = lockPath();
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  try {
+    const existing = fs.statSync(file);
+    if (Date.now() - existing.mtimeMs < LOCK_STALE_MS) return false;
+    fs.rmSync(file, { force: true });
+  } catch {
+    // no lock present
+  }
+  try {
+    fs.writeFileSync(file, String(process.pid), { flag: "wx" });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function releaseLock(): void {
+  fs.rmSync(lockPath(), { force: true });
+}
+
+// ---------- CLI ----------
+
+export async function runExtractCli(args: string[]): Promise<void> {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: {
+      cwd: { type: "string", default: process.cwd() },
+      session: { type: "string" },
+      "dry-run": { type: "boolean", default: false },
+    },
+  });
+  const transcript = positionals[0];
+  if (!transcript) throw new Error("usage: llm-memory extract <transcript.jsonl> [--cwd dir] [--dry-run]");
+  if (!fs.existsSync(transcript)) throw new Error(`transcript not found: ${transcript}`);
+
+  if (!values["dry-run"] && !acquireLock()) {
+    console.log("Another extraction is already running — skipping.");
+    return;
+  }
+  try {
+    const result = await runExtraction(transcript, {
+      cwd: values.cwd,
+      sessionId: values.session,
+      dryRun: values["dry-run"],
+    });
+    if (result.skipped) {
+      console.log(`Skipped: ${result.skipped}`);
+      return;
+    }
+    console.log(`${result.candidates.length} candidate(s):`);
+    for (const d of result.decisions) {
+      const c = result.candidates[d.index];
+      console.log(`  ${d.action}${d.targetId ? ` → ${d.targetId}` : ""} :: ${c?.summary} [${d.applied}]`);
+    }
+  } finally {
+    if (!values["dry-run"]) releaseLock();
+  }
+}

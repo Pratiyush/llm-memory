@@ -1,0 +1,11 @@
+{"type":"user","isSidechain":false,"sessionId":"fixture-session-1234","message":{"role":"user","content":"Add a small util to parse ISO dates in src/dates.ts"}}
+{"type":"assistant","isSidechain":false,"message":{"role":"assistant","content":[{"type":"text","text":"I'll add the util now."},{"type":"tool_use","name":"Write","input":{"file_path":"src/dates.ts","content":"export const parseIso = (s) => new Date(s)"}}]}}
+{"type":"user","isSidechain":false,"message":{"role":"user","content":[{"type":"tool_result","content":"ok","is_error":false}]}}
+{"type":"user","isSidechain":false,"message":{"role":"user","content":"no wait — use pnpm not npm for installing, always. remember that. <system-reminder>injected noise that should be stripped INJECTED_MARKER</system-reminder>"}}
+{"type":"assistant","isSidechain":false,"message":{"role":"assistant","content":[{"type":"text","text":"Got it — using pnpm from now on. Installing with pnpm add."}]}}
+{"type":"user","isSidechain":true,"message":{"role":"user","content":"SIDECHAIN_MARKER should not appear"}}
+{"type":"user","isSidechain":false,"message":{"role":"user","content":[{"type":"text","text":"tests fail with ECONNREFUSED on CI"},{"type":"tool_result","content":"Error: connect ECONNREFUSED 127.0.0.1:5432","is_error":true}]}}
+{"type":"assistant","isSidechain":false,"message":{"role":"assistant","content":[{"type":"text","text":"The mock server binds a fixed port; on CI it collides. Setting PORT=0 lets the OS assign a free port. Fixed."}]}}
+{"type":"user","isSidechain":false,"message":{"role":"user","content":"that fixed it. good lesson — the mock server needs PORT=0 on CI"}}
+{"type":"assistant","isSidechain":false,"message":{"role":"assistant","content":[{"type":"text","text":"Done. Anything else?"}]}}
+{"type":"summary","summary":"meta line that should be ignored","leafUuid":"x"}
