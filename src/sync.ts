@@ -15,7 +15,8 @@ import { globalStoreDir } from "./store.js";
  */
 
 const ACTIVE_GRACE_MS = 5 * 60_000; // files written to in the last 5 min are live sessions — skip
-const MIN_SIZE_BYTES = 4096; // same prefilter as the session-end hook
+const DEFAULT_MIN_SIZE_BYTES = 4096; // default floor: skip tiny sessions (matches the session-end hook)
+const MIN_FLOOR_BYTES = 200; // even with --all, an empty/near-empty transcript is never worth a candidate slot
 
 interface SyncState {
   lastRun: string | null;
@@ -83,8 +84,16 @@ export interface SyncCandidate {
   mtimeMs: number;
 }
 
+export interface FindOpts {
+  now?: number;
+  /** Size floor in bytes; below this a transcript is skipped as too small to bother. */
+  minSize?: number;
+}
+
 /** Transcripts newer than the watermark, oldest first (so confirmations accrue chronologically). */
-export function findSyncCandidates(state: SyncState, now = Date.now()): SyncCandidate[] {
+export function findSyncCandidates(state: SyncState, opts: FindOpts = {}): SyncCandidate[] {
+  const now = opts.now ?? Date.now();
+  const minSize = Math.max(MIN_FLOOR_BYTES, opts.minSize ?? DEFAULT_MIN_SIZE_BYTES);
   const root = claudeProjectsDir();
   let projectDirs: string[] = [];
   try {
@@ -112,7 +121,7 @@ export function findSyncCandidates(state: SyncState, now = Date.now()): SyncCand
       } catch {
         continue;
       }
-      if (stat.size < MIN_SIZE_BYTES) continue;
+      if (stat.size < minSize) continue;
       if (now - stat.mtimeMs < ACTIVE_GRACE_MS) continue; // likely a live session
       const seenAt = state.processed[transcript];
       if (seenAt !== undefined && stat.mtimeMs <= seenAt) continue;
@@ -131,6 +140,13 @@ export interface SyncSummary {
   remaining: number;
 }
 
+export interface SyncOpts {
+  /** Size floor in bytes (default 4096). Lower to include small sessions. */
+  minSize?: number;
+  /** Minimum user turns for extraction (default 4). Lower to extract short sessions. */
+  minTurns?: number;
+}
+
 /**
  * Run the sync: extract each candidate transcript sequentially under the
  * global lock. `limit` bounds LLM cost per run (each transcript ≈ 2 calls);
@@ -140,9 +156,10 @@ export async function runSync(
   limit: number,
   dryRun: boolean,
   deps: ExtractionDeps = {},
+  opts: SyncOpts = {},
 ): Promise<SyncSummary> {
   const state = readSyncState();
-  const candidates = findSyncCandidates(state);
+  const candidates = findSyncCandidates(state, { minSize: opts.minSize });
   const batch = candidates.slice(0, limit);
   const summary: SyncSummary = {
     scanned: candidates.length,
@@ -165,7 +182,11 @@ export async function runSync(
     // fall back to the global store rather than creating bogus directories)
     const cwd = fs.existsSync(candidate.cwd) ? candidate.cwd : os.homedir();
     try {
-      const result = await runExtraction(candidate.transcript, { cwd, sessionId }, deps);
+      const result = await runExtraction(
+        candidate.transcript,
+        { cwd, sessionId, minUserTurns: opts.minTurns },
+        deps,
+      );
       summary.processed += 1;
       if (result.skipped) {
         summary.skipped += 1;
@@ -193,23 +214,33 @@ export async function runSync(
   return summary;
 }
 
-/** `llm-memory sync [--limit n] [--dry-run]` */
+/**
+ * `llm-memory sync [--limit n] [--dry-run] [--min-size kb] [--min-turns n] [--all]`
+ * --all is shorthand for a full sweep: include small/short sessions too
+ * (--min-size 0 --min-turns 2). The extraction's own turn check still skips
+ * genuinely empty transcripts before any LLM call, so it's cheap to widen.
+ */
 export async function runSyncCli(args: string[]): Promise<void> {
   const { values } = parseArgs({
     args,
     options: {
       limit: { type: "string", default: "10" },
       "dry-run": { type: "boolean", default: false },
+      "min-size": { type: "string" }, // KB
+      "min-turns": { type: "string" },
+      all: { type: "boolean", default: false },
     },
   });
   const limit = Math.max(1, Number(values.limit) || 10);
+  const minSize = values["min-size"] !== undefined ? Number(values["min-size"]) * 1024 : values.all ? 0 : undefined;
+  const minTurns = values["min-turns"] !== undefined ? Number(values["min-turns"]) : values.all ? 2 : undefined;
 
   if (!values["dry-run"] && !acquireLock()) {
     console.log("Another extraction/sync is running — try again in a few minutes.");
     return;
   }
   try {
-    const s = await runSync(limit, values["dry-run"]);
+    const s = await runSync(limit, values["dry-run"], {}, { minSize, minTurns });
     console.log(
       `\nSync ${values["dry-run"] ? "(dry-run) " : ""}done: ${s.processed} processed (${s.added} memory mutations, ${s.skipped} skipped, ${s.errors} errors), ${s.remaining} transcript(s) left — run again to continue.`,
     );
