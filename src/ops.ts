@@ -8,6 +8,7 @@ import {
   normalizeTags,
   recordSession,
   type Scope,
+  slugify,
   summaryOf,
   today,
 } from "./memory.js";
@@ -36,6 +37,25 @@ export function saveExplicit(
   auditRedactions(clean.redactions, actor, sessionId);
 
   const entries = loadAll(cwd);
+
+  // curated entries with an explicit id are idempotent: re-saving the same id
+  // updates in place (no -2 duplicate), honoring "update, don't duplicate"
+  if (input.id) {
+    const wantId = slugify(input.id);
+    const existing = entries.find((e) => e.memory.id === wantId);
+    if (existing) {
+      existing.memory.body = clean.detail ? `${clean.summary}\n\n${clean.detail}` : clean.summary;
+      if (input.tags?.length) existing.memory.tags = normalizeTags([...existing.memory.tags, ...input.tags]);
+      if (input.related?.length) {
+        existing.memory.related = [...new Set([...existing.memory.related, ...input.related])].slice(0, 5);
+      }
+      if (input.importance) existing.memory.importance = clampImportance(input.importance);
+      const result = confirmEntry(existing, cwd, { sessionId });
+      logAndReindex("UPDATE", result, cwd, sessionId, actor);
+      return { action: "confirmed", entry: result };
+    }
+  }
+
   const dup = findNearDuplicate(
     { summary: clean.summary, tags: input.tags, type: input.type, project: input.project ?? null },
     entries,

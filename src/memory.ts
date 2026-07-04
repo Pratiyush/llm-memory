@@ -16,6 +16,7 @@ export const MEMORY_TYPES = [
   "procedure",
   "personality",
   "improvement",
+  "reference",
 ] as const;
 export type MemoryType = (typeof MEMORY_TYPES)[number];
 
@@ -141,6 +142,9 @@ const SLOW_PROMOTION_TYPES: ReadonlySet<MemoryType> = new Set([
 export function isIndexEligible(m: Memory, now = new Date()): boolean {
   if (!isActive(m, now)) return false;
   if (isDecayed(m, now)) return false;
+  // reference material (catalogs, style guides) is recall-only — pulled when
+  // relevant, never pinned into every session's always-injected index
+  if (m.type === "reference") return false;
   if (m.source === "explicit") return true;
   if (SLOW_PROMOTION_TYPES.has(m.type)) return m.confirmations >= 2;
   return m.confirmations >= 1;
@@ -187,6 +191,8 @@ export interface NewMemoryInput {
   tags?: string[];
   importance?: number;
   sourceSession?: string;
+  /** Override the auto-slugged id (for curated/linked entries like reference clusters). */
+  id?: string;
   /** Ids of related memories — rendered as [[wikilinks]] for the Obsidian graph. */
   related?: string[];
   /** Optional expiry (YYYY-MM-DD) for time-bound facts. */
@@ -211,7 +217,7 @@ export function createMemory(input: NewMemoryInput): Memory {
     body += `\n\nRelated: ${related.map((r) => `[[${r}]]`).join(", ")}`;
   }
   return {
-    id: slugify(input.summary),
+    id: slugify(input.id ?? input.summary),
     type: input.type,
     source: input.source,
     importance: clampImportance(input.importance ?? (input.source === "explicit" ? 7 : 5)),

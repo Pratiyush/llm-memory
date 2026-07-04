@@ -218,6 +218,7 @@ const TYPE_HEADINGS: Record<MemoryType, string> = {
   procedure: "Procedures",
   personality: "Personality",
   improvement: "Improvement Suggestions",
+  reference: "Reference",
 };
 
 /**

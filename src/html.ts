@@ -238,6 +238,7 @@ ${entries
     procedure: "Procedures",
     personality: "Personality",
     improvement: "Improvements",
+    reference: "Reference",
   };
   for (const type of MEMORY_TYPES) {
     const group = entries

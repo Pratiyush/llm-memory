@@ -71,6 +71,19 @@ test("promotion gating: explicit immediate, inferred lesson needs ×2", () => {
   assert.equal(isIndexEligible(fact), true); // facts index from first observation
 });
 
+test("reference type is recall-only (never in the always-injected index) and honors a custom id", () => {
+  const m = createMemory({
+    type: "reference",
+    source: "explicit",
+    summary: "CEO voice — lead with the so-what.",
+    id: "Exec-Voice-Persona-CEO",
+    related: ["exec-voice-style"],
+  });
+  assert.equal(m.id, "exec-voice-persona-ceo"); // custom id, slugified
+  assert.equal(isIndexEligible(m), false); // explicit, but reference is recall-only
+  assert.match(m.body, /Related: \[\[exec-voice-style\]\]/);
+});
+
 test("superseded and invalidated memories are never index-eligible", () => {
   const m = createMemory({ type: "preference", source: "explicit", summary: "Old preference." });
   m.supersededBy = "new-id";

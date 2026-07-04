@@ -76,6 +76,38 @@ test("index rebuild applies promotion gating and budget", () => {
   assert.match(tiny, /\+\d+ more memories not shown/);
 });
 
+test("saveExplicit with a custom id is idempotent — re-save updates in place, no -2 duplicate", () => {
+  const first = saveExplicit(
+    {
+      type: "reference",
+      scope: "global",
+      summary: "CEO voice.",
+      detail: "v1 body.",
+      id: "exec-voice-persona-ceo",
+      tags: ["exec-voice"],
+    },
+    project,
+  );
+  assert.equal(first.action, "added");
+  assert.equal(first.entry.memory.id, "exec-voice-persona-ceo");
+
+  const second = saveExplicit(
+    {
+      type: "reference",
+      scope: "global",
+      summary: "CEO voice.",
+      detail: "v2 body, richer.",
+      id: "exec-voice-persona-ceo",
+      related: ["exec-voice-style"],
+    },
+    project,
+  );
+  assert.equal(second.action, "confirmed"); // updated, not added
+  assert.equal(listMemories(globalStoreDir(), "global").length, 1); // no exec-voice-persona-ceo-2
+  assert.match(second.entry.memory.body, /v2 body, richer/);
+  assert.ok(second.entry.memory.related.includes("exec-voice-style"));
+});
+
 test("saveExplicit reinforces near-duplicates instead of duplicating", () => {
   const first = saveExplicit(
     { type: "preference", scope: "global", summary: "Pratiyush prefers pnpm over npm.", tags: ["tooling"] },

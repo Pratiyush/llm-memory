@@ -67,6 +67,9 @@ async function main(): Promise<void> {
           scope: { type: "string", default: "global" },
           tags: { type: "string", default: "" },
           importance: { type: "string", default: "7" },
+          id: { type: "string" },
+          related: { type: "string", default: "" },
+          project: { type: "string" },
         },
       });
       const content = positionals.join(" ").trim();
@@ -84,6 +87,14 @@ async function main(): Promise<void> {
           detail: detail.join("\n").trim(),
           tags: values.tags ? values.tags.split(",") : [],
           importance: Number(values.importance) || 7,
+          id: values.id,
+          related: values.related
+            ? values.related
+                .split(",")
+                .map((s) => s.trim())
+                .filter(Boolean)
+            : [],
+          project: values.project !== undefined ? values.project.trim() || null : undefined,
           source: "explicit",
         },
         process.cwd(),
