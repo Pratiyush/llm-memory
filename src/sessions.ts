@@ -6,7 +6,7 @@ import matter from "gray-matter";
 import { audit } from "./audit.js";
 import { slugify, today } from "./memory.js";
 import { globalStoreDir, projectKey } from "./store.js";
-import { claudeProjectsDir } from "./sync.js";
+import { claudeProjectsDir, projectDirToCwd } from "./sync.js";
 
 /**
  * Episodic session layer — the capability the retired `session` skill provided,
@@ -235,21 +235,167 @@ function isStale(r: SessionRecord, now = new Date()): boolean {
   return r.status === "in-progress" && (now.getTime() - Date.parse(r.updated)) / 86_400_000 > STALE_DAYS;
 }
 
-/** Best resume candidate for a query (or the most recent in-progress one). */
-export function resolveResume(query?: string): SessionRecord | undefined {
+export interface ResumeResolution {
+  /** The matched record, or undefined when a query matched nothing. */
+  record?: SessionRecord;
+  /** True when the query genuinely matched (not a fallback). */
+  matched: boolean;
+  /** A few candidates to show the user (best matches, or most recent). */
+  candidates: SessionRecord[];
+}
+
+/**
+ * Resolve a resume target. With a query, returns the best TOKEN-SCORED match —
+ * and, crucially, `matched:false` with no `record` when nothing matches, rather
+ * than silently returning an unrelated session (the bug: searching
+ * "android-game-29" returned the most-recent-open Java book note). Without a
+ * query, returns the most recent in-progress session.
+ */
+export function resolveResume(query?: string): ResumeResolution {
   const records = listSessionRecords();
   if (query?.trim()) {
-    const q = query.toLowerCase();
-    const hit = records.find(
-      (r) =>
-        r.sessionId.startsWith(query) ||
-        r.title.toLowerCase().includes(q) ||
-        r.project?.toLowerCase().includes(q) ||
-        r.summary?.toLowerCase().includes(q),
-    );
-    if (hit) return hit;
+    const q = query.toLowerCase().trim();
+    // drop trivial tokens — a bare 1-2 digit number like "29" matches noise
+    // everywhere (dates, ports, ids) and produces false resume matches
+    const terms = q.split(/[^a-z0-9]+/).filter((t) => t.length >= 3 && !/^\d{1,2}$/.test(t));
+    const scored = records
+      .map((r) => {
+        // "strong" fields (id/title/project) are discriminating; summary is noisy
+        const strong = `${r.sessionId} ${r.title} ${r.project ?? ""}`.toLowerCase();
+        const weak = (r.summary ?? "").toLowerCase();
+        let score = r.sessionId.toLowerCase().startsWith(q) ? 100 : 0;
+        if (strong.includes(q))
+          score += 6; // whole query in a strong field
+        else if (weak.includes(q)) score += 2;
+        for (const t of terms) {
+          if (strong.includes(t)) score += 3;
+          else if (weak.includes(t)) score += 1;
+        }
+        return { r, score };
+      })
+      .sort((a, b) => b.score - a.score);
+    // require a real signal: a strong-field hit (>=3) or a whole-query match —
+    // summary-only noise (score 1-2) does NOT count as a confident match
+    const best = scored[0];
+    if (best && best.score >= 3) {
+      return {
+        record: best.r,
+        matched: true,
+        candidates: scored
+          .filter((x) => x.score > 0)
+          .slice(0, 5)
+          .map((x) => x.r),
+      };
+    }
+    return {
+      record: undefined,
+      matched: false,
+      candidates: scored
+        .filter((x) => x.score > 0)
+        .slice(0, 5)
+        .map((x) => x.r),
+    };
   }
-  return records.find((r) => r.status === "in-progress") ?? records[0];
+  const open = records.find((r) => r.status === "in-progress") ?? records[0];
+  return { record: open, matched: Boolean(open), candidates: records.slice(0, 5) };
+}
+
+/** First user message from a transcript, reading only a bounded prefix (files can be huge). */
+function firstUserMessage(transcript: string): string {
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(transcript, "r");
+    const buf = Buffer.alloc(256 * 1024);
+    const n = fs.readSync(fd, buf, 0, buf.length, 0);
+    for (const line of buf.subarray(0, n).toString("utf8").split("\n")) {
+      if (!line.trim()) continue;
+      try {
+        const o = JSON.parse(line);
+        if (o.type !== "user" || o.isSidechain) continue;
+        const c = o.message?.content;
+        const raw =
+          typeof c === "string"
+            ? c
+            : Array.isArray(c)
+              ? c.find((b: { type?: string }) => b?.type === "text")?.text
+              : "";
+        if (typeof raw !== "string") continue;
+        // skip slash-command / caveat / tool-result noise; strip injected tags
+        if (/<command-name>|<local-command-caveat>|<command-message>/.test(raw)) continue;
+        const t = raw
+          .replace(/<(system-reminder|local-command-stdout)>[\s\S]*?<\/\1>/g, "")
+          .replace(/<[^>]+>/g, "")
+          .trim();
+        if (t) return t;
+      } catch {}
+    }
+  } catch {
+    // unreadable
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+  return "";
+}
+
+/**
+ * Backfill stub session notes from EVERY transcript that lacks one — the old
+ * skill's "index all". No LLM: title/intent come from the first user message,
+ * project from the transcript's directory. Makes all past sessions resumable
+ * (existing notes are left untouched).
+ */
+export function indexAllSessions(): { created: number; existing: number } {
+  fs.mkdirSync(sessionsDir(), { recursive: true });
+  let created = 0;
+  let existing = 0;
+  let dirs: string[] = [];
+  try {
+    dirs = fs
+      .readdirSync(claudeProjectsDir(), { withFileTypes: true })
+      .filter((d) => d.isDirectory())
+      .map((d) => d.name);
+  } catch {
+    return { created: 0, existing: 0 };
+  }
+  for (const dirName of dirs) {
+    const dir = path.join(claudeProjectsDir(), dirName);
+    let files: string[] = [];
+    try {
+      files = fs.readdirSync(dir).filter((f) => f.endsWith(".jsonl"));
+    } catch {
+      continue;
+    }
+    const cwd = projectDirToCwd(dirName);
+    for (const f of files) {
+      const transcript = path.join(dir, f);
+      try {
+        if (fs.statSync(transcript).size < 2048) continue; // effectively empty
+      } catch {
+        continue;
+      }
+      const sessionId = f.replace(/\.jsonl$/, "");
+      if (findRecordFile(sessionId)) {
+        existing += 1;
+        continue;
+      }
+      const intent = firstUserMessage(transcript);
+      if (!intent) continue;
+      saveSession({
+        sessionId,
+        cwd,
+        title: intent.slice(0, 70),
+        openingIntent: intent.slice(0, 400),
+        status: "archived",
+      });
+      created += 1;
+    }
+  }
+  audit({
+    kind: "system",
+    actor: "cli",
+    action: "SESSION_INDEX_ALL",
+    summary: `stubbed ${created}, kept ${existing}`,
+  });
+  return { created, existing };
 }
 
 /** Import Obsidian session notes (leaving originals) into ~/.memory/sessions/. */
@@ -325,17 +471,33 @@ export async function runSessionCli(args: string[]): Promise<void> {
   }
 
   if (action === "resume") {
-    const rec = resolveResume(rest.join(" ").trim() || undefined);
+    const query = rest.join(" ").trim() || undefined;
+    const { record: rec, matched, candidates } = resolveResume(query);
     if (!rec) {
-      console.log("No session records yet.");
+      if (query) {
+        console.log(`No session matching "${query}". Closest recent sessions:`);
+        for (const c of candidates) {
+          console.log(`  ${c.updated} ${c.project ? `[${c.project}] ` : ""}${c.title}\n     ${c.resume}`);
+        }
+      } else {
+        console.log("No session records yet.");
+      }
       return;
     }
+    if (query && !matched)
+      console.log(`(no exact match for "${query}"; showing the most recent open session)\n`);
     console.log(`# ${rec.title}  (${rec.status}${rec.project ? ` · ${rec.project}` : ""})\n`);
     console.log(`Resume:  ${rec.resume}`);
     console.log(`From:    ${rec.cwd}\n`);
     if (rec.summary) console.log(`Summary\n${rec.summary}\n`);
     if (rec.state) console.log(`Current state\n${rec.state}\n`);
     if (rec.nextSteps) console.log(`Next steps\n${rec.nextSteps}`);
+    return;
+  }
+
+  if (action === "index-all" || action === "index") {
+    const { created, existing } = indexAllSessions();
+    console.log(`Indexed all sessions: ${created} new stub note(s), ${existing} already had notes.`);
     return;
   }
 

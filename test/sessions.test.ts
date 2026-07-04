@@ -60,13 +60,34 @@ test("session frontmatter + sections round-trip through disk", () => {
   assert.equal(rec?.nextSteps, "Finish it.");
 });
 
-test("resolveResume prefers a query match, else the most recent open session", () => {
+test("resolveResume matches on strong fields, else the most recent open session", () => {
   saveSession({ sessionId: "s-old", cwd: "/a", title: "Old done work", status: "done" });
   saveSession({ sessionId: "s-open", cwd: "/b", title: "Live auth refactor", status: "in-progress" });
 
-  assert.equal(resolveResume("auth")?.sessionId, "s-open"); // query match
-  assert.equal(resolveResume("s-old")?.sessionId, "s-old"); // id-prefix match
-  assert.equal(resolveResume()?.sessionId, "s-open"); // default → most recent open
+  assert.equal(resolveResume("auth").record?.sessionId, "s-open"); // title match
+  assert.equal(resolveResume("s-old").record?.sessionId, "s-old"); // id-prefix match
+  assert.equal(resolveResume().record?.sessionId, "s-open"); // default → most recent open
+});
+
+test("resolveResume does NOT return an unrelated session on a no-match query (the bug)", () => {
+  saveSession({
+    sessionId: "s-open",
+    cwd: "/b",
+    title: "Java Code Quality book",
+    project: "book-java",
+    status: "in-progress",
+  });
+  saveSession({ sessionId: "s-2", cwd: "/c", title: "Deploy pipeline", status: "done" });
+
+  const r = resolveResume("android-game-29"); // matches nothing
+  assert.equal(r.matched, false);
+  assert.equal(r.record, undefined); // NOT silently the open Java session
+});
+
+test("resolveResume ignores trivial number tokens so '29' doesn't create false matches", () => {
+  saveSession({ sessionId: "s-x", cwd: "/x", title: "Session about port 29 config", status: "done" });
+  const r = resolveResume("android-game-29");
+  assert.equal(r.matched, false); // bare "29" is dropped; nothing real matches
 });
 
 test("detectSessionId reads the newest transcript in the cwd's project dir", () => {
@@ -119,6 +140,30 @@ test("migrateFromObsidian imports notes, skips duplicates, leaves originals", ()
   // originals untouched, and a second migrate skips the already-imported one
   assert.ok(fs.existsSync(path.join(src, "2026-06-01-1200-book-work-deadbeef.md")));
   assert.equal(migrateFromObsidian(src).imported, 0);
+});
+
+test("index-all backfills stub notes from transcripts lacking one", async () => {
+  const { indexAllSessions } = await import("../src/sessions.js");
+  const projects = fs.mkdtempSync(path.join(os.tmpdir(), "claude-idx-"));
+  process.env.CLAUDE_PROJECTS_DIR = projects;
+  const dir = path.join(projects, "-Users-nobody-my-app");
+  fs.mkdirSync(dir, { recursive: true });
+  const big = "x".repeat(3000);
+  fs.writeFileSync(
+    path.join(dir, "aaaa1111-2222.jsonl"),
+    `${JSON.stringify({ type: "user", message: { role: "user", content: "build the auth flow" } })}\n${big}\n`,
+  );
+  fs.writeFileSync(path.join(dir, "tiny.jsonl"), "{}\n"); // under size floor → skipped
+
+  const { created } = indexAllSessions();
+  assert.equal(created, 1);
+  const rec = listSessionRecords().find((r) => r.sessionId === "aaaa1111-2222");
+  assert.equal(rec?.title, "build the auth flow");
+  assert.equal(rec?.status, "archived");
+
+  // re-running doesn't duplicate
+  saveSession({ sessionId: "s-live", cwd: "/x", title: "Live one" });
+  assert.equal(indexAllSessions().created, 0);
 });
 
 test("listSessionRecords tolerates a corrupt file and an empty dir", () => {

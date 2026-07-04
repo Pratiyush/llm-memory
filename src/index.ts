@@ -16,8 +16,9 @@ Usage:
   llm-memory consolidate [--dry-run]   Merge near-duplicates, then prune
   llm-memory stats                     Store health at a glance
   llm-memory project [<key>|--profiles|--retag]  Projects / standards / backfill tags
-  llm-memory session [save|resume|list|board|migrate]  Episodic session notes + resume
+  llm-memory session [save|resume|list|board|index-all|migrate]  Episodic notes + resume
   llm-memory attention                 What needs your attention (contradictions, backlog, stale)
+  llm-memory analytics [--empty]       Tool-usage log (queries + results; --empty = recalls that missed)
   llm-memory dogfood [add <t>|done <n>|--all]   Self-improvement backlog
   llm-memory sync [--limit n] [--dry-run]       Backfill memories from past sessions
   llm-memory html [--open]             Generate the HTML memory viewer
@@ -164,6 +165,12 @@ async function main(): Promise<void> {
     case "attention": {
       const { runAttentionCli } = await import("./attention.js");
       await runAttentionCli(rest);
+      return;
+    }
+
+    case "analytics": {
+      const { runAnalyticsCli } = await import("./analytics.js");
+      await runAnalyticsCli(rest);
       return;
     }
 

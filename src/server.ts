@@ -1,12 +1,18 @@
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
+import { logAnalytics } from "./analytics.js";
 import { captureError } from "./audit.js";
 import { fileDogfood } from "./dogfood.js";
 import { GuardrailError } from "./guardrails.js";
 import { isActive, MEMORY_TYPES, type Scope, summaryOf } from "./memory.js";
 import { confirmEntry, contradictEntry, logAndReindex, saveExplicit, supersedeEntry } from "./ops.js";
 import { adaptiveLimit, type Hit, KeywordIndex } from "./recall.js";
+import { detectSessionId } from "./sessions.js";
 import {
   getMemory,
   globalStoreDir,
@@ -16,6 +22,7 @@ import {
   readIndex,
   rebuildAllIndexes,
 } from "./store.js";
+import { claudeProjectsDir } from "./sync.js";
 
 const FULL_BODY_HITS = 3;
 
@@ -26,22 +33,71 @@ function text(s: string) {
 type ToolResult = ReturnType<typeof text> & { isError?: boolean };
 
 /**
- * Wrap a tool handler with error capture: guardrail refusals and unexpected
- * failures come back to the agent as readable text (with isError set) instead
- * of killing the MCP request, and land in the audit journal.
+ * Wrap a tool handler with error capture + usage analytics + an opportunistic
+ * hourly session checkpoint. Guardrail refusals and unexpected failures come
+ * back as readable text (isError set) instead of killing the request; every
+ * call (query + result) is logged to analytics.jsonl; and long live sessions
+ * get their note refreshed at most once an hour off the back of tool activity.
  */
 function guarded<A>(name: string, handler: (args: A) => Promise<ToolResult>) {
   return async (args: A): Promise<ToolResult> => {
+    let result: ToolResult;
     try {
-      return await handler(args);
+      result = await handler(args);
     } catch (err) {
       captureError("mcp", name, err);
-      if (err instanceof GuardrailError) {
-        return { ...text(`Refused by guardrail: ${err.message}`), isError: true };
-      }
-      return { ...text(`${name} failed: ${err instanceof Error ? err.message : err}`), isError: true };
+      result =
+        err instanceof GuardrailError
+          ? { ...text(`Refused by guardrail: ${err.message}`), isError: true }
+          : { ...text(`${name} failed: ${err instanceof Error ? err.message : err}`), isError: true };
     }
+    logAnalytics({
+      tool: name,
+      args,
+      resultText: result.content?.[0]?.text ?? "",
+      isError: Boolean(result.isError),
+    });
+    maybeCheckpointSession(process.cwd());
+    return result;
   };
+}
+
+const CHECKPOINT_INTERVAL_MS = 60 * 60_000; // at most one session-note refresh per hour
+
+/**
+ * Opportunistic hourly checkpoint for long live sessions. Off the back of any
+ * tool call, if this conversation's session note hasn't been refreshed in an
+ * hour, spawn a detached session-note-only extraction. A per-session marker
+ * file (mtime) rate-limits it; nothing here ever blocks the tool call.
+ */
+function maybeCheckpointSession(cwd: string): void {
+  try {
+    const sessionId = detectSessionId(cwd);
+    if (!sessionId) return;
+    const marker = path.join(globalStoreDir(), `.hb-${sessionId.slice(0, 8)}`);
+    try {
+      if (Date.now() - fs.statSync(marker).mtimeMs < CHECKPOINT_INTERVAL_MS) return;
+    } catch {
+      // no marker yet → first checkpoint is allowed
+    }
+    const transcript = path.join(
+      claudeProjectsDir(),
+      cwd.replace(/[^A-Za-z0-9]/g, "-"),
+      `${sessionId}.jsonl`,
+    );
+    if (!fs.existsSync(transcript)) return;
+    fs.writeFileSync(marker, ""); // stamp before spawning so concurrent calls don't pile up
+
+    const cli = fileURLToPath(new URL("./index.js", import.meta.url));
+    const child = spawn(
+      process.execPath,
+      [cli, "extract", transcript, "--cwd", cwd, "--session", sessionId, "--session-note-only"],
+      { detached: true, stdio: "ignore", env: { ...process.env } },
+    );
+    child.unref();
+  } catch {
+    // best-effort heartbeat
+  }
 }
 
 export function formatHits(hits: Hit[]): string {
@@ -316,10 +372,19 @@ export function buildServer(cwd = process.cwd()): McpServer {
     },
     guarded("memory_session_resume", async ({ query }) => {
       const { resolveResume } = await import("./sessions.js");
-      const r = resolveResume(query);
-      if (!r) return text("No session records yet.");
+      const { record: r, matched, candidates } = resolveResume(query);
+      if (!r) {
+        if (query) {
+          const list = candidates
+            .map((c) => `- ${c.updated} ${c.project ? `[${c.project}] ` : ""}${c.title} — ${c.resume}`)
+            .join("\n");
+          return text(`No session matching "${query}". Closest recent sessions:\n${list || "(none)"}`);
+        }
+        return text("No session records yet.");
+      }
+      const note = query && !matched ? `(no exact match for "${query}"; most recent open session)\n\n` : "";
       return text(
-        `${r.title} (${r.status}${r.project ? ` · ${r.project}` : ""})\n\nResume: ${r.resume}\nFrom: ${r.cwd}\n\n` +
+        `${note}${r.title} (${r.status}${r.project ? ` · ${r.project}` : ""})\n\nResume: ${r.resume}\nFrom: ${r.cwd}\n\n` +
           [
             r.summary && `Summary\n${r.summary}`,
             r.state && `State\n${r.state}`,

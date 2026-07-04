@@ -211,6 +211,8 @@ export async function runExtraction(
     minUserTurns?: number;
     /** Also auto-write/update this conversation's session note (hook path sets this). */
     sessionNote?: boolean;
+    /** Only refresh the session note (hourly checkpoint); skip memory extraction. */
+    sessionNoteOnly?: boolean;
     fullSessionId?: string;
   },
   deps: ExtractionDeps = {},
@@ -224,12 +226,16 @@ export async function runExtraction(
 
   // auto session note (episodic layer) — independent of memory extraction, so
   // even a short session lands on the resume board
-  if (opts.sessionNote && !opts.dryRun) {
+  if ((opts.sessionNote || opts.sessionNoteOnly) && !opts.dryRun) {
     await writeSessionNote(compressed, {
       cwd: opts.cwd,
       fullSessionId: opts.fullSessionId ?? opts.sessionId ?? compressed.sessionId ?? sessionId,
       llm,
     });
+  }
+  // hourly-checkpoint path only refreshes the note, not the memory store
+  if (opts.sessionNoteOnly) {
+    return { skipped: "session-note-only", candidates: [], decisions: [] };
   }
 
   const minTurns = opts.minUserTurns ?? MIN_USER_TURNS;
@@ -559,13 +565,16 @@ export async function runExtractCli(args: string[]): Promise<void> {
       cwd: { type: "string", default: process.cwd() },
       session: { type: "string" },
       "dry-run": { type: "boolean", default: false },
+      "session-note-only": { type: "boolean", default: false },
     },
   });
   const transcript = positionals[0];
   if (!transcript) throw new Error("usage: llm-memory extract <transcript.jsonl> [--cwd dir] [--dry-run]");
   if (!fs.existsSync(transcript)) throw new Error(`transcript not found: ${transcript}`);
 
-  if (!values["dry-run"] && !acquireLock()) {
+  const noteOnly = values["session-note-only"];
+  // note-only (hourly checkpoint) doesn't take the extraction lock — it's cheap and independent
+  if (!values["dry-run"] && !noteOnly && !acquireLock()) {
     console.log("Another extraction is already running — skipping.");
     return;
   }
@@ -575,10 +584,11 @@ export async function runExtractCli(args: string[]): Promise<void> {
       sessionId: values.session,
       fullSessionId: values.session,
       dryRun: values["dry-run"],
-      sessionNote: !values["dry-run"], // hook-driven extraction also writes the session note
+      sessionNote: !values["dry-run"] && !noteOnly, // hook-driven extraction also writes the session note
+      sessionNoteOnly: noteOnly, // hourly checkpoint: note only, no memory extraction
     });
     if (result.skipped) {
-      console.log(`Skipped: ${result.skipped}`);
+      if (!noteOnly) console.log(`Skipped: ${result.skipped}`);
       return;
     }
     console.log(`${result.candidates.length} candidate(s):`);
