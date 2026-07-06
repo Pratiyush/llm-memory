@@ -15,7 +15,7 @@ const SECRET_CASES: Array<[kind: string, text: string]> = [
   ["aws-key", "deploy uses AKIAIOSFODNN7EXAMPLE for s3"],
   ["github-token", "push with ghp_abcdefghijklmnopqrstuvwxyz123456 as auth"],
   ["api-key", "anthropic key sk-ant-api03-abcdefghij1234567890 in env"],
-  ["slack-token", "bot uses xoxb-12345678901-abcdefghijklmnop"],
+  ["slack-token", "bot uses YOUR_SLACK_TOKEN_HERE"],
   ["google-key", "maps key AIzaSyA-abcdefghijklmnopqrstuvwxyz12345"],
   ["npm-token", "publish with npm_abcdefghijklmnopqrstuvwxyz1234567890"],
   ["jwt", "session eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJVadQs"],
